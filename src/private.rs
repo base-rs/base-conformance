@@ -5,7 +5,7 @@
 
 use crate::{Applicability, Case, CaseBuilder, CaseRun, Completed, Declaration, Prepare, Protocol};
 
-/// Checks the expectations of a generated suite against its case names, failing the generated `listed_verdicts` test with every problem found.
+/// Builds each of a generated suite's cases and checks the expectations against them, failing the generated `listed_verdicts` test with every problem found.
 pub fn check<P: Protocol>(declaration: &Declaration<P::Feature>, cases: &[(&str, CaseBuilder<P>)]) {
     if let Err(problems) = declaration.check(cases) {
         panic!("{problems}");

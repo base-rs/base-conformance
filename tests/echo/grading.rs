@@ -229,7 +229,7 @@ fn checks_listed_verdicts_against_the_suite() {
     let misnamed: &[(&str, CaseBuilder<Echo>)] = &[("echoes", cases::echoes_a_line)];
     assert_eq!(
         duplicated.check(misnamed).unwrap_err().to_string(),
-        "the implementation's expectations do not match the suite\n  the case listed as `echoes` is named `echoes_a_line`; a case's identifier must be its name in the list"
+        "the implementation's expectations do not match the suite\n  the suite's case `echoes` is named `echoes_a_line`; a case's identifier must be its name in the suite's list"
     );
     // Every case is built, listed or not.
     let unbuildable: &[(&str, CaseBuilder<Echo>)] = &[
