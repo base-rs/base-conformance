@@ -7,7 +7,7 @@ use std::borrow::Cow;
 /// What a case says about itself, beside its steps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Metadata<F> {
-    /// A name, unique in its suite, used as the generated test's name.
+    /// A name, unique among the suite's cases of the same role, used as the generated test's name.
     pub identifier: Cow<'static, str>,
     /// The role of the implementation under test.
     pub role: Role,

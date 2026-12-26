@@ -6,7 +6,7 @@
 use super::configuration::{Configuration, Target};
 use crate::counted::Counted;
 use crate::export::node::{self, Node};
-use crate::{ExpectedVerdict, Feature, Metadata, Reason, Verdict, VerdictKind};
+use crate::{ExpectedVerdict, Feature, Metadata, Reason, Role, Verdict, VerdictKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -118,8 +118,13 @@ pub(super) fn record<F: Feature>(suite: &str, result: &CaseResult<F>) -> String 
     line(&Node::Map(entries))
 }
 
-/// Counts the results by verdict, lists every unexpected verdict, and says when the run was partial.
-pub(super) fn summary<F>(suite: &str, results: &[CaseResult<F>], partial: bool) -> String {
+/// Counts the results of a run against a `role` by verdict, lists every unexpected verdict, and says when the run was partial.
+pub(super) fn summary<F>(
+    suite: &str,
+    role: Role,
+    results: &[CaseResult<F>],
+    partial: bool,
+) -> String {
     let count = |kind: Option<VerdictKind>| {
         results
             .iter()
@@ -143,7 +148,7 @@ pub(super) fn summary<F>(suite: &str, results: &[CaseResult<F>], partial: bool) 
         .filter(|result| result.unexpected.is_some())
         .collect();
     let mut summary = format!(
-        "{suite}: {}\n{}\n{} unexpected\n",
+        "{suite}: {} against a {role}\n{}\n{} unexpected\n",
         Counted(results.len(), "case", "cases"),
         counts.join(", "),
         unexpected.len()

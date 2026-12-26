@@ -51,7 +51,7 @@
       "properties": {
         "record": { "const": "case" },
         "suite": { "type": "string" },
-        "identifier": { "type": "string" },
+        "identifier": { "type": "string", "description": "The case's name, unique among the suite's cases of the same role: a case is named by its role and identifier." },
         "role": { "$ref": "export.json#/$defs/role" },
         "reference": { "$ref": "export.json#/$defs/case/properties/reference" },
         "origin": { "$ref": "export.json#/$defs/origin" },

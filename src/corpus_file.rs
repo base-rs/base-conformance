@@ -40,7 +40,7 @@
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CorpusFile {
-    /// The case's identifier, from the file's path, such as `nghttp2_story_00`: unique in the suite, and the name of its generated test.
+    /// The case's identifier, from the file's path, such as `nghttp2_story_00`: unique among the suite's cases of its role, and the name of its generated test.
     pub identifier: &'static str,
     /// The file's path in the corpus, such as `nghttp2/story_00.json`, from which the case's origin names it.
     pub path: &'static str,

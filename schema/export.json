@@ -20,7 +20,7 @@
       "required": ["identifier", "role", "reference", "origin", "feature"],
       "additionalProperties": false,
       "properties": {
-        "identifier": { "type": "string" },
+        "identifier": { "type": "string", "description": "The case's name, unique among the suite's cases of the same role: a case is named by its role and identifier." },
         "role": { "$ref": "#/$defs/role" },
         "reference": {
           "oneOf": [

@@ -204,7 +204,7 @@ fn runs_a_server_and_writes_the_report() {
         &transcripts,
     ]);
     assert_eq!(result, Ok(true), "{summary}");
-    assert!(summary.starts_with("echo: 7 cases\npass: 5, non-strict: 0, informational: 1, unimplemented: 0, fail: 0, not applicable: 1\n0 unexpected\n"), "{summary}");
+    assert!(summary.starts_with("echo: 7 cases against a server\npass: 5, non-strict: 0, informational: 1, unimplemented: 0, fail: 0, not applicable: 1\n0 unexpected\n"), "{summary}");
     let records = records(&report);
     assert_eq!(records.len(), 8);
     let header = &records[0];
@@ -238,10 +238,10 @@ fn runs_a_server_and_writes_the_report() {
     assert!(echoed["duration_seconds"].as_f64().unwrap() > 0.0);
     assert_eq!(
         echoed["transcript"],
-        path(&files.join("transcripts"), "echoes_a_line.txt")
+        path(&files.join("transcripts/server"), "echoes_a_line.txt")
     );
     assert!(
-        std::fs::read_to_string(files.join("transcripts/echoes_a_line.txt"))
+        std::fs::read_to_string(files.join("transcripts/server/echoes_a_line.txt"))
             .unwrap()
             .contains("sent 6 bytes: \"HELLO\\n\"")
     );
@@ -318,7 +318,10 @@ fn fails_an_unexpected_verdict_and_marks_a_filtered_run_partial() {
         &junit,
     ]);
     assert_eq!(result, Ok(false));
-    assert!(summary.starts_with("echo: 1 case\n"), "{summary}");
+    assert!(
+        summary.starts_with("echo: 1 case against a server\n"),
+        "{summary}"
+    );
     assert!(summary.contains("\n1 unexpected\n\nechoes_a_line: verdict fail, not listed in the implementation's expectations\n"), "{summary}");
     assert!(
         summary.ends_with(
@@ -347,7 +350,7 @@ fn fails_an_unexpected_verdict_and_marks_a_filtered_run_partial() {
 fn reads_the_expected_verdicts() {
     let files = directory("expected");
     let (report, expectations) = (path(&files, "report.jsonl"), path(&files, "expect.json"));
-    std::fs::write(&expectations, r#"{"echoes_a_line": {"failing": "truncates its replies"}, "answers_size": {"non_strict": "not run"}}"#).unwrap();
+    std::fs::write(&expectations, r#"{"server": {"echoes_a_line": {"failing": "truncates its replies"}, "answers_size": {"non_strict": "not run"}}}"#).unwrap();
     let address = tcp::serve_each(Behaviour {
         truncates: true,
         ..Behaviour::default()
@@ -394,41 +397,98 @@ fn refuses_expectations_that_are_not_well_formed() {
     assert!(refusal("invalid.json", Some("{")).contains("invalid.json: observed EOF"));
     assert!(
         refusal("array.json", Some("[]"))
-            .contains("array.json: observed invalid type: sequence, expected an object of expected verdicts by case")
+            .contains("array.json: observed invalid type: sequence, expected an object of expected verdicts by role")
     );
     assert_eq!(
         refusal(
             "twice.json",
-            Some(r#"{"echoes_a_line": {"failing": "x"}, "echoes_a_line": {"non_strict": "y"}}"#)
+            Some(
+                r#"{"server": {"echoes_a_line": {"failing": "x"}, "echoes_a_line": {"non_strict": "y"}}}"#
+            )
         ),
-        "`echoes_a_line` is listed more than once"
+        "`echoes_a_line` is listed more than once for a server"
+    );
+    assert_eq!(
+        refusal(
+            "roles.json",
+            Some(r#"{"server": {}, "client": {}, "server": {}}"#)
+        ),
+        "`server` is listed more than once in the expectations"
+    );
+    assert_eq!(
+        refusal("role.json", Some(r#"{"peer": {}}"#)),
+        "`peer` in the expectations: expected `server` or `client`"
+    );
+    assert!(
+        refusal("unkeyed.json", Some(r#"{"server": "x"}"#))
+            .contains("unkeyed.json: observed invalid type: string \"x\", expected an object of expected verdicts by case")
     );
     let expected = "expected {\"non_strict\": \"reason\"} or {\"failing\": \"reason\"}";
     assert_eq!(
-        refusal("string.json", Some(r#"{"echoes_a_line": "x"}"#)),
+        refusal("string.json", Some(r#"{"server": {"echoes_a_line": "x"}}"#)),
         format!("`echoes_a_line`: {expected}, observed \"x\"")
     );
     assert_eq!(
-        refusal("number.json", Some(r#"{"echoes_a_line": {"failing": 1}}"#)),
+        refusal(
+            "number.json",
+            Some(r#"{"server": {"echoes_a_line": {"failing": 1}}}"#)
+        ),
         format!("`echoes_a_line`: {expected}, observed {{\"failing\":1}}")
     );
     assert_eq!(
         refusal(
             "skipped.json",
-            Some(r#"{"echoes_a_line": {"skipped": "x"}}"#)
+            Some(r#"{"server": {"echoes_a_line": {"skipped": "x"}}}"#)
         ),
         format!("`echoes_a_line`: {expected}, observed {{\"skipped\":\"x\"}}")
     );
     assert_eq!(
         refusal(
             "unimplemented.json",
-            Some(r#"{"upper_case": {"unimplemented": "x"}}"#)
+            Some(r#"{"server": {"upper_case": {"unimplemented": "x"}}}"#)
         ),
         "`upper_case` cannot be listed as unimplemented: an implementation says it does not support a feature by not declaring it"
     );
     assert_eq!(
-        refusal("unknown.json", Some(r#"{"nothing": {"failing": "x"}}"#)),
-        "the implementation's expectations do not match the suite\n  `nothing` names no case of the suite"
+        refusal(
+            "unknown.json",
+            Some(r#"{"server": {"nothing": {"failing": "x"}}}"#)
+        ),
+        "the implementation's server expectations do not match the suite's server cases\n  `nothing` names no server case of the suite"
+    );
+    // A role's expectations name its cases, not the other role's, and a run checks both roles'.
+    assert_eq!(
+        refusal(
+            "client.json",
+            Some(r#"{"server": {"pings": {"failing": "x"}}}"#)
+        ),
+        "the implementation's server expectations do not match the suite's server cases\n  `pings` names no server case of the suite: observed only a client case"
+    );
+    assert_eq!(
+        refusal(
+            "server.json",
+            Some(r#"{"client": {"echoes_a_line": {"failing": "x"}}}"#)
+        ),
+        "the implementation's client expectations do not match the suite's client cases\n  `echoes_a_line` names no client case of the suite: observed only a server case"
+    );
+    // A client run checks the server's entries too, and gives every role's problems at once.
+    let both = path(&files, "both.json");
+    std::fs::write(
+        &both,
+        r#"{"server": {"pings": {"failing": "x"}}, "client": {"pings": {"failing": ""}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        error(&[
+            "run",
+            "--expect",
+            &both,
+            "--report",
+            &path(&files, "report.jsonl"),
+            "--",
+            "client"
+        ]),
+        "the implementation's expectations do not match the suite\n  the implementation's server expectations do not match the suite's server cases\n    `pings` names no server case of the suite: observed only a client case\n  the implementation's client expectations do not match the suite's client cases\n    `pings` is listed without a reason"
     );
 }
 
@@ -491,7 +551,7 @@ fn refuses_arguments_it_does_not_accept() {
     );
     assert_eq!(
         error(&["run", "--case", "echoes_a_line", "--", "client"]),
-        "`--case echoes_a_line`: expected a client case, as the target is a client, observed a server case"
+        "`--case echoes_a_line`: expected a client case, as the target is a client, observed only a server case"
     );
     assert_eq!(
         error(&[
@@ -583,7 +643,7 @@ fn fails_when_it_cannot_write() {
     ]);
     assert!(
         transcripts.starts_with(&format!(
-            "writing the transcript to {file}/echoes_a_line.txt: observed "
+            "writing the transcript to {file}/server/echoes_a_line.txt: observed "
         )),
         "{transcripts}"
     );
@@ -1100,6 +1160,160 @@ fn compares_every_case_ported_from_an_upstream_case() {
                 "1 disagreement with Echo suite\n4.1: fail here, pass upstream; accepts {three} here, other upstream\n"
             )
         )
+    );
+}
+
+/// The echo suite's cases, with a client case sharing a server case's identifier, as a suite running an upstream case in both roles has.
+fn shared() -> Vec<Case<Echo>> {
+    let mut cases = crate::suite::server_cases();
+    cases.push(
+        Case::client("echoes_a_line")
+            .reference(Section::new("Echo", "5"), Level::Must, "x")
+            .steps([
+                open(Hello::default()),
+                expect(Pattern::Line("ping")),
+                send(Frame::Line("pong")),
+                expect_report(Pattern::Reported("pong")),
+            ]),
+    );
+    cases
+}
+
+#[test]
+fn names_a_case_by_its_role_and_identifier() {
+    let runner = Runner::new(shared).client_report(report);
+    let files = directory("shared");
+    let (report, expectations) = (path(&files, "report.jsonl"), path(&files, "expect.json"));
+    let transcripts = path(&files, "transcripts");
+    // One file gives both roles' expectations, and each run grades its role's case by its role's.
+    std::fs::write(
+        &expectations,
+        r#"{"server": {"echoes_a_line": {"failing": "truncates its replies"}}, "client": {}}"#,
+    )
+    .unwrap();
+    let address = tcp::serve_each(Behaviour {
+        truncates: true,
+        ..Behaviour::default()
+    })
+    .to_string();
+    let (result, summary) = execute_with(
+        &runner,
+        &[
+            "run",
+            "--server",
+            &address,
+            "--case",
+            "echoes_a_line",
+            "--expect",
+            &expectations,
+            "--report",
+            &report,
+            "--transcripts",
+            &transcripts,
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
+    assert!(
+        summary.starts_with("echo: 1 case against a server\n"),
+        "{summary}"
+    );
+    let server = records(&report);
+    assert_eq!(server.len(), 2);
+    assert_eq!(
+        (&server[1]["role"], &server[1]["verdict"]["kind"]),
+        (&Json::from("server"), &Json::from("fail"))
+    );
+    let (result, summary) = execute_with(
+        &runner,
+        &[
+            "run",
+            "--case",
+            "echoes_a_line",
+            "--expect",
+            &expectations,
+            "--report",
+            &report,
+            "--transcripts",
+            &transcripts,
+            "--",
+            "bash",
+            "-c",
+            CLIENT,
+            "bash",
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
+    let client = records(&report);
+    assert_eq!(client.len(), 2);
+    assert_eq!(
+        (&client[1]["role"], &client[1]["verdict"]["kind"]),
+        (&Json::from("client"), &Json::from("pass"))
+    );
+    // The other role's entries are not held to the features declared to this run: a server may declare a feature its client does not.
+    std::fs::write(
+        &expectations,
+        r#"{"server": {"upper_case": {"non_strict": "answers late"}}, "client": {}}"#,
+    )
+    .unwrap();
+    let (result, summary) = execute_with(
+        &runner,
+        &[
+            "run",
+            "--case",
+            "echoes_a_line",
+            "--expect",
+            &expectations,
+            "--report",
+            &report,
+            "--",
+            "bash",
+            "-c",
+            CLIENT,
+            "bash",
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
+    // The target role's entries are.
+    assert_eq!(
+        execute_with(
+            &runner,
+            &[
+                "run",
+                "--server",
+                &address,
+                "--expect",
+                &expectations,
+                "--report",
+                &report,
+            ],
+        )
+        .0
+        .unwrap_err()
+        .to_string(),
+        "the implementation's server expectations do not match the suite's server cases\n  `upper_case` names a case that does not apply to the implementation\n    needs upper, which the implementation does not declare"
+    );
+    // Each role's transcript is kept apart.
+    for (role, records) in [("server", &server), ("client", &client)] {
+        let kept = files
+            .join("transcripts")
+            .join(role)
+            .join("echoes_a_line.txt");
+        assert_eq!(records[1]["transcript"], kept.display().to_string());
+        assert!(kept.is_file(), "{}", kept.display());
+    }
+    let twice = Runner::new(|| {
+        vec![
+            Case::server("twice"),
+            Case::client("twice"),
+            Case::server("twice"),
+        ]
+    });
+    assert_eq!(
+        execute_with(&twice, &["run", "--server", "127.0.0.1:1"])
+            .0
+            .unwrap_err()
+            .to_string(),
+        "the suite's case identifiers\n  `twice` names more than one server case"
     );
 }
 
