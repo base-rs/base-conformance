@@ -4,7 +4,11 @@
 use std::fmt;
 
 /// Displays a count and the noun counted, singular for one, as in `1 byte` and `2 bytes`: the count, the singular, then the plural.
-pub(crate) struct Counted(pub(crate) usize, pub(crate) &'static str, pub(crate) &'static str);
+pub(crate) struct Counted(
+    pub(crate) usize,
+    pub(crate) &'static str,
+    pub(crate) &'static str,
+);
 
 impl fmt::Display for Counted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
