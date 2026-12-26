@@ -395,26 +395,127 @@ fn leaves_the_vendored_corpus_when_writing_fails() {
     let record = read(directory.join("readme.md"));
     let list = read(suite.join("src/stories.rs"));
 
-    // The new files are written beside the old, and the old are moved aside only once they are; a failure after the new are written removes them.
-    std::fs::write(suite.join("fixtures/.stories.previous"), "").unwrap();
+    // The new directory and list are written beside the old, and the old directory is moved aside only once they are; a failure after the new are written removes them.
+    let previous = suite.join("fixtures/.stories.previous");
+    std::fs::write(&previous, "").unwrap();
     let error = update(root.path(), "v2").unwrap_err();
     assert!(
-        error.starts_with("writing the corpus `stories`: "),
+        error.starts_with(&format!(
+            "writing the corpus `stories`: removing {}: ",
+            previous.display()
+        )),
         "{error}"
     );
     assert_eq!(files(&directory), VENDORED);
     assert_eq!(read(directory.join("readme.md")), record);
     assert_eq!(read(suite.join("src/stories.rs")), list);
-    assert!(!suite.join("fixtures/.stories.update").exists());
-    std::fs::remove_file(suite.join("fixtures/.stories.previous")).unwrap();
+    let mut entries: Vec<_> = std::fs::read_dir(suite.join("fixtures"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, [".stories.previous", "stories"]);
+    std::fs::remove_file(&previous).unwrap();
 
-    // The list is written once the corpus is in place.
-    std::fs::remove_file(suite.join("src/stories.rs")).unwrap();
+    // When the list cannot be put in place, the new directory, which is, is replaced by the old.
+    std::fs::rename(suite.join("src/stories.rs"), root.path().join("stories.rs")).unwrap();
     std::fs::create_dir(suite.join("src/stories.rs")).unwrap();
+    std::fs::rename(
+        root.path().join("stories.rs"),
+        suite.join("src/stories.rs/stories.rs"),
+    )
+    .unwrap();
     let error = update(root.path(), "v2").unwrap_err();
     assert!(
-        error.starts_with("writing the corpus `stories`: "),
+        error.starts_with(&format!(
+            "writing the corpus `stories`: moving {} to {}: ",
+            suite.join("fixtures/.stories.list.update").display(),
+            suite.join("src/stories.rs").display()
+        )),
         "{error}"
     );
-    assert!(read(directory.join("readme.md")).contains(&format!("at `{}`", upstream.second)));
+    assert_eq!(files(&directory), VENDORED);
+    assert_eq!(read(directory.join("readme.md")), record);
+    assert_eq!(files(&suite.join("src/stories.rs")), ["stories.rs"]);
+    assert_eq!(read(suite.join("src/stories.rs/stories.rs")), list);
+    assert_eq!(
+        std::fs::read_dir(suite.join("fixtures")).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn records_one_file_in_the_singular() {
+    let (root, upstream) = suite(&[("include", "[\"a/story_01.txt\"]")]);
+    assert_eq!(
+        update(root.path(), &upstream.first).unwrap()["file_count"],
+        1
+    );
+    let record = read(root.path().join("suite/fixtures/stories/readme.md"));
+    assert!(
+        record.contains(
+            "\n\nThe file matching `a/story_01.txt` is taken, the one case in `src/stories.rs`.\n\n"
+        ),
+        "{record}"
+    );
+}
+
+/// The workspace and revision for [`updates_with_another_repository_in_the_environment`] to update, as [`ignores_another_repository_in_the_environment`] runs it.
+const ROOT: &str = "BAKE_CONFORMANCE_TEST_ROOT";
+const REVISION: &str = "BAKE_CONFORMANCE_TEST_REVISION";
+
+#[test]
+fn ignores_another_repository_in_the_environment() {
+    let (root, upstream) = suite(&[]);
+    let other = root.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "--quiet"]);
+    std::fs::write(other.join("other.txt"), "other\n").unwrap();
+    git(&other, &["add", "--all"]);
+    git(&other, &["commit", "--quiet", "--message", "Other."]);
+    let head = git(&other, &["rev-parse", "HEAD"]);
+
+    // As a hook or `git submodule foreach` runs the task, with Git's environment pointing at another repository; the environment is the process's, so the task runs in a process of its own.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "corpus::updates_with_another_repository_in_the_environment",
+            "--ignored",
+            "--quiet",
+        ])
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env(ROOT, root.path())
+        .env(REVISION, &upstream.first)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(" 1 passed;"),
+        "{stdout}"
+    );
+    assert_eq!(files(&root.path().join("suite/fixtures/stories")), VENDORED);
+    assert_eq!(git(&other, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git(
+            &other,
+            &[
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all"
+            ]
+        ),
+        ""
+    );
+    assert_eq!(read(other.join("other.txt")), "other\n");
+}
+
+#[test]
+#[ignore = "run by `ignores_another_repository_in_the_environment`, in Git's environment"]
+fn updates_with_another_repository_in_the_environment() {
+    // Run alone, it has nothing to update.
+    if let (Some(root), Ok(revision)) = (std::env::var_os(ROOT), std::env::var(REVISION)) {
+        update(Path::new(&root), &revision).unwrap();
+    }
 }

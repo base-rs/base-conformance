@@ -9,6 +9,7 @@ use crate::pattern;
 use crate::process::{self, failed};
 use bake::{Error, Result};
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,8 +18,8 @@ use std::process::Command;
 /// The record's file name, in the corpus's directory.
 const RECORD: &str = "readme.md";
 
-/// Git's options for every command on the checkout, so that it holds the files as they are committed: without line-ending conversion, whatever the user's configuration, and with symbolic links as links, which are refused.
-const GIT_OPTIONS: [&str; 8] = [
+/// Git's options for every command on the checkout, so that it holds the files as they are committed: without line-ending conversion, whatever the user's configuration, with symbolic links as links, which are refused, and without running the user's hooks.
+const GIT_OPTIONS: [&str; 10] = [
     "-c",
     "core.autocrlf=false",
     "-c",
@@ -27,6 +28,27 @@ const GIT_OPTIONS: [&str; 8] = [
     "core.symlinks=true",
     "-c",
     "advice.detachedHead=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+];
+
+/// The variables by which Git's environment names a repository, as `git rev-parse --local-env-vars` lists them: a hook or `git submodule foreach` sets them, and they would point the commands at another repository. Those that only reach the network, such as `GIT_SSH_COMMAND`, are kept, so that a corpus fetched through them can be.
+const GIT_REPOSITORY_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
 ];
 
 /// The checkout's attributes, which take precedence over the repository's own `.gitattributes`, so that no file is converted, filtered or re-encoded when it is checked out.
@@ -129,8 +151,56 @@ fn remove(directory: &Path) -> io::Result<()> {
     absent(fs::remove_dir_all(directory))
 }
 
+/// Names what was being done, and to which paths, in `result`'s error.
+fn named(result: io::Result<()>, operation: fmt::Arguments) -> io::Result<()> {
+    result.map_err(|error| io::Error::new(error.kind(), format!("{operation}: {error}")))
+}
+
+/// Puts the staged directory and list in the places of `directory` and `list`, the old directory moved aside to `previous` until both are. When either cannot be put in place, the old directory is moved back, so that the corpus and its list are as they were, and the error is returned.
+fn swap(
+    staging: &Path,
+    directory: &Path,
+    previous: &Path,
+    list_staging: &Path,
+    list: &Path,
+) -> io::Result<()> {
+    let remove_previous = || {
+        named(
+            remove(previous),
+            format_args!("removing {}", previous.display()),
+        )
+    };
+    remove_previous()
+        .and_then(|()| {
+            named(
+                absent(fs::rename(directory, previous)),
+                format_args!("moving {} to {}", directory.display(), previous.display()),
+            )
+        })
+        .and_then(|()| {
+            named(
+                fs::rename(staging, directory),
+                format_args!("moving {} to {}", staging.display(), directory.display()),
+            )
+            .and_then(|()| {
+                named(
+                    fs::rename(list_staging, list),
+                    format_args!("moving {} to {}", list_staging.display(), list.display()),
+                )
+            })
+            .inspect_err(|_| {
+                // Best effort: the failure is what is reported.
+                let _ = remove(directory).and_then(|()| absent(fs::rename(previous, directory)));
+            })
+        })
+        .and_then(|()| remove_previous())
+}
+
 fn git(checkout: &Path, arguments: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
+    for name in GIT_REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
     command
         .env("LC_ALL", "C")
         .env_remove("LANGUAGE")
@@ -283,7 +353,7 @@ impl Corpus {
 
     /// Fetches the corpus at `revision`, a commit, tag or branch, into `target/` in the workspace root; replaces its vendored directory, `fixtures/NAME` in the suite's package, with the files its declaration takes, its licence file and a record; and writes its case list.
     ///
-    /// Every file is checked before the directory is touched, and the new directory is written beside it and renamed into its place, so that a failure leaves the vendored corpus as it was.
+    /// Every file is checked before anything is written. The new directory and list are written beside the old directory, as `fixtures/.NAME.update` and `fixtures/.NAME.list.update`, and renamed into their places, the old directory moved aside to `fixtures/.NAME.previous` until both are and moved back if either cannot be. A failure therefore leaves the vendored corpus and its list as they were, apart from the list's directory, if the update created it, and apart from a failure to remove the old directory once the new directory and list are in place, which the error names.
     ///
     /// # Errors
     ///
@@ -378,9 +448,21 @@ impl Corpus {
         let directory = fixtures.join(&self.name);
         let staging = fixtures.join(format!(".{}.update", self.name));
         let previous = fixtures.join(format!(".{}.previous", self.name));
+        let list_staging = fixtures.join(format!(".{}.list.update", self.name));
         let relative = format!("fixtures/{}", self.name);
         let list = self.package_directory.join(&declaration.list);
         let command = self.command(&commit);
+        let source = List {
+            name: &self.name,
+            command: &command,
+            directory: &relative,
+            depth: Path::new(&declaration.list).components().count() - 1,
+            module: &self.module,
+            case: &declaration.case,
+            license: &declaration.license_file,
+            files: &files,
+        }
+        .source();
         remove(&staging)
             .and_then(|()| {
                 copied
@@ -402,33 +484,18 @@ impl Corpus {
                     self.record(&command, &commit, files.len()),
                 )
             })
-            .and_then(|()| remove(&previous))
-            .and_then(|()| absent(fs::rename(&directory, &previous)))
-            .and_then(|()| fs::rename(&staging, &directory))
-            .inspect_err(|_| {
-                // Best effort: the failure is what is reported.
-                let _ = remove(&staging);
-            })
-            .and_then(|()| remove(&previous))
             .and_then(|()| {
                 fs::create_dir_all(
                     list.parent()
                         .expect("the list is in the suite's `src` directory"),
                 )
             })
-            .and_then(|()| {
-                let source = List {
-                    name: &self.name,
-                    command: &command,
-                    directory: &relative,
-                    depth: Path::new(&declaration.list).components().count() - 1,
-                    module: &self.module,
-                    case: &declaration.case,
-                    license: &declaration.license_file,
-                    files: &files,
-                }
-                .source();
-                fs::write(&list, source)
+            .and_then(|()| fs::write(&list_staging, source))
+            .and_then(|()| swap(&staging, &directory, &previous, &list_staging, &list))
+            .inspect_err(|_| {
+                // Best effort: the failure is what is reported.
+                let _ = remove(&staging);
+                let _ = fs::remove_file(&list_staging);
             })
             .map_err(failed(format!("writing the corpus `{}`", self.name)))
             .map(|()| Update {
@@ -462,14 +529,19 @@ impl Corpus {
             .iter()
             .map(|pattern| format!("`{pattern}`"))
             .collect();
+        let include = include.join(", ");
+        let taken = if file_count == 1 {
+            format!("The file matching {include} is taken, the one case in")
+        } else {
+            format!("The {file_count} files matching {include} are taken, each a case in")
+        };
         format!(
-            "# {name}\n\nVendored from <{repository}> at `{commit}`, unchanged, by `{command}`, as `{package}` declares it in `[package.metadata.conformance.corpus.{name}]`. It is licensed under {license}; its licence file, `{license_file}`, is beside this record.\n\n{note}The {file_count} files matching {include} are taken, each a case in `{list}`.\n\nThe record is generated with the files: update the corpus rather than editing either.\n",
+            "# {name}\n\nVendored from <{repository}> at `{commit}`, unchanged, by `{command}`, as `{package}` declares it in `[package.metadata.conformance.corpus.{name}]`. It is licensed under {license}; its licence file, `{license_file}`, is beside this record.\n\n{note}{taken} `{list}`.\n\nThe record is generated with the files: update the corpus rather than editing either.\n",
             name = self.name,
             repository = declaration.repository,
             package = self.package,
             license = declaration.license,
             license_file = declaration.license_file,
-            include = include.join(", "),
             list = declaration.list,
         )
     }
@@ -477,7 +549,138 @@ impl Corpus {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_name, is_plain, module};
+    use super::{is_name, is_plain, module, swap};
+    use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    /// Every file and directory under `directory`, by its path from `directory`, with a file's contents.
+    fn tree(directory: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let mut tree = Vec::new();
+        let mut pending = vec![directory.to_owned()];
+        while let Some(next) = pending.pop() {
+            for entry in fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                let relative = path.strip_prefix(directory).unwrap().to_owned();
+                if path.is_dir() {
+                    tree.push((relative, None));
+                    pending.push(path);
+                } else {
+                    tree.push((relative, Some(fs::read(&path).unwrap())));
+                }
+            }
+        }
+        tree.sort();
+        tree
+    }
+
+    /// A package's fixtures and list, as an update stages them: the new directory, `.corpus.update`, and list, `.corpus.list.update`, beside, when `old`, the old directory, `corpus`, and list, `list.rs`.
+    struct Staged {
+        root: tempfile::TempDir,
+    }
+
+    impl Staged {
+        fn new(old: bool) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path();
+            if old {
+                fs::create_dir_all(path.join("corpus/old")).unwrap();
+                fs::write(path.join("corpus/old/case.txt"), "old case\n").unwrap();
+                fs::write(path.join("list.rs"), "old list\n").unwrap();
+            }
+            fs::create_dir_all(path.join(".corpus.update/new")).unwrap();
+            fs::write(path.join(".corpus.update/new/case.txt"), "new case\n").unwrap();
+            fs::write(path.join(".corpus.list.update"), "new list\n").unwrap();
+            Self { root }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.root.path().join(name)
+        }
+
+        fn swap(&self) -> io::Result<()> {
+            swap(
+                &self.path(".corpus.update"),
+                &self.path("corpus"),
+                &self.path(".corpus.previous"),
+                &self.path(".corpus.list.update"),
+                &self.path("list.rs"),
+            )
+        }
+
+        fn tree(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+            tree(self.root.path())
+        }
+    }
+
+    #[test]
+    fn swaps_the_directory_and_list() {
+        let swapped = vec![
+            (PathBuf::from("corpus"), None),
+            (PathBuf::from("corpus/new"), None),
+            (
+                PathBuf::from("corpus/new/case.txt"),
+                Some(b"new case\n".to_vec()),
+            ),
+            (PathBuf::from("list.rs"), Some(b"new list\n".to_vec())),
+        ];
+        let staged = Staged::new(true);
+        staged.swap().unwrap();
+        assert_eq!(staged.tree(), swapped);
+
+        // With no old directory or list, as in a corpus's first update, the new are put in place.
+        let first = Staged::new(false);
+        first.swap().unwrap();
+        assert_eq!(first.tree(), swapped);
+    }
+
+    #[test]
+    fn restores_the_directory_when_the_staged_directory_cannot_be_put_in_place() {
+        let staged = Staged::new(true);
+        fs::remove_dir_all(staged.path(".corpus.update")).unwrap();
+        let before = staged.tree();
+        let error = staged.swap().unwrap_err();
+        // The old directory was moved aside, and is moved back; the staged list is left for the update to remove.
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error.to_string().starts_with(&format!(
+                "moving {} to {}: ",
+                staged.path(".corpus.update").display(),
+                staged.path("corpus").display()
+            )),
+            "{error}"
+        );
+        assert_eq!(staged.tree(), before);
+    }
+
+    #[test]
+    fn restores_the_directory_when_the_staged_list_cannot_be_put_in_place() {
+        let staged = Staged::new(true);
+        fs::remove_file(staged.path(".corpus.list.update")).unwrap();
+        let error = staged.swap().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error.to_string().starts_with(&format!(
+                "moving {} to {}: ",
+                staged.path(".corpus.list.update").display(),
+                staged.path("list.rs").display()
+            )),
+            "{error}"
+        );
+        // The new directory was in place, and is removed, with the old moved back; nothing else is left.
+        assert_eq!(
+            staged.tree(),
+            [
+                (PathBuf::from("corpus"), None),
+                (PathBuf::from("corpus/old"), None),
+                (
+                    PathBuf::from("corpus/old/case.txt"),
+                    Some(b"old case\n".to_vec())
+                ),
+                (PathBuf::from("list.rs"), Some(b"old list\n".to_vec())),
+            ]
+        );
+    }
 
     #[test]
     fn validates_names_and_paths() {
