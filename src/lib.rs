@@ -61,6 +61,7 @@ pub mod runner;
 mod section;
 mod send_error;
 mod session;
+mod split;
 mod step;
 mod then;
 mod transcript;
@@ -111,6 +112,7 @@ pub use role::Role;
 pub use section::Section;
 pub use send_error::SendError;
 pub use session::{Flow, Session};
+pub use split::Split;
 pub use step::{
     Step, capture, close_sending, connect, expect, expect_closed, expect_nothing_for,
     expect_report, milliseconds, open, seconds, send, send_bytes, transmit, wait, within,

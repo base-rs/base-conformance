@@ -5,7 +5,8 @@
 
 use crate::{
     Alternative, Body, Captures, Case, Encoder, Expect, Expected, Feature, FeatureCondition,
-    Metadata, Origin, Otherwise, Payload, Protocol, Reason, Reference, Role, Step, Then, Verdict,
+    Metadata, Origin, Otherwise, Payload, Protocol, Reason, Reference, Role, Split, Step, Then,
+    Verdict,
 };
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
@@ -262,15 +263,22 @@ fn step<'a, P: Protocol, E: Encoder<P>>(
                     Payload::Bytes(bytes) => Node::Map(vec![("bytes", hex(bytes))]),
                 })
                 .collect();
-            let split = transmission
-                .split
-                .iter()
-                .map(|&offset| Node::Unsigned(offset as u64))
-                .collect();
+            let split = match &transmission.split {
+                Split::At(offsets) => Node::Map(vec![(
+                    "at",
+                    Node::Array(
+                        offsets
+                            .iter()
+                            .map(|&offset| Node::Unsigned(offset as u64))
+                            .collect(),
+                    ),
+                )]),
+                Split::Every(size) => Node::Map(vec![("every", Node::Unsigned(size.get() as u64))]),
+            };
             vec![
                 kind("send"),
                 ("payloads", Node::Array(payloads)),
-                ("split", Node::Array(split)),
+                ("split", split),
             ]
         }
         Step::Wait(duration) => vec![kind("wait"), ("duration_seconds", seconds(*duration))],

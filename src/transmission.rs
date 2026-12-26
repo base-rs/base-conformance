@@ -1,17 +1,18 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use crate::{Payload, Protocol};
+use crate::{Payload, Protocol, Split};
 use std::fmt;
+use std::num::NonZeroUsize;
 
-/// What one send step sends: frames and raw bytes, encoded in order into one sequence of bytes, written in pieces split at the given offsets.
+/// What one send step sends: frames and raw bytes, encoded in order into one sequence of bytes, written in pieces split at the given offsets or every given number of bytes.
 ///
 /// The pieces are written separately, with `TCP_NODELAY` set, but the implementation may still read them coalesced. A case that needs a wait between pieces sends them in separate steps.
 pub struct Transmission<P: Protocol> {
     /// What is sent, in order.
     pub payloads: Vec<Payload<P>>,
-    /// Offsets into the encoded bytes at which they are split into separate writes, in increasing order.
-    pub split: Vec<usize>,
+    /// Where the encoded bytes are split into separate writes.
+    pub split: Split,
 }
 
 impl<P: Protocol> Transmission<P> {
@@ -19,7 +20,7 @@ impl<P: Protocol> Transmission<P> {
     pub fn new() -> Self {
         Self {
             payloads: Vec::new(),
-            split: Vec::new(),
+            split: Split::At(Vec::new()),
         }
     }
 
@@ -41,15 +42,26 @@ impl<P: Protocol> Transmission<P> {
     ///
     /// When the offsets are not increasing from 1, which is a mistake in the case.
     pub fn split(mut self, offsets: impl IntoIterator<Item = usize>) -> Self {
-        self.split = offsets.into_iter().collect();
+        let offsets: Vec<usize> = offsets.into_iter().collect();
         assert!(
-            self.split
+            offsets
                 .iter()
                 .try_fold(0, |start, &offset| (offset > start).then_some(offset))
                 .is_some(),
-            "`split` takes increasing offsets from 1, not {:?}",
-            self.split
+            "`split` takes increasing offsets from 1, not {offsets:?}"
         );
+        self.split = Split::At(offsets);
+        self
+    }
+
+    /// Splits the encoded bytes into separate writes of `size` bytes each, the last holding what remains, so that a case need not know how many bytes its frames encode to. The bytes are split as one sequence, across frames; Autobahn|Testsuite's `chopsize` chops each frame on its own, so a port of it sends each frame in a transmission of its own.
+    ///
+    /// # Panics
+    ///
+    /// When `size` is 0, which is a mistake in the case.
+    pub fn split_every(mut self, size: usize) -> Self {
+        let size = NonZeroUsize::new(size).expect("`split_every` takes a size from 1, not 0");
+        self.split = Split::Every(size);
         self
     }
 }
@@ -71,10 +83,10 @@ impl<P: Protocol> fmt::Display for Transmission<P> {
             })
             .collect();
         let payloads = payloads.join(", ");
-        if self.split.is_empty() {
-            formatter.write_str(&payloads)
-        } else {
-            write!(formatter, "{payloads}, split at {:?}", self.split)
+        match &self.split {
+            Split::At(offsets) if offsets.is_empty() => formatter.write_str(&payloads),
+            Split::At(offsets) => write!(formatter, "{payloads}, split at {offsets:?}"),
+            Split::Every(size) => write!(formatter, "{payloads}, split in {size}-byte pieces"),
         }
     }
 }

@@ -502,10 +502,9 @@ fn fails_a_case_that_cannot_be_encoded() {
         ]),
         Behaviour::default(),
     );
-    assert!(
-        reason(&split)
-            .ends_with("split: expected offsets within the 3 bytes encoded, observed [5]")
-    );
+    assert!(reason(&split).ends_with(
+        "split: expected increasing offsets from 1 within the 3 bytes encoded, observed [5]"
+    ));
     let missing = run(
         server("missing").steps([connect(), send(Frame::Filler(Integer::captured("size")))]),
         Behaviour::default(),
@@ -537,6 +536,31 @@ fn writes_each_piece_of_a_split_transmission() {
     assert!(transcript.contains("sent 1 byte: \"h\""));
     assert!(transcript.contains("sent 3 bytes: \"el\\n\""));
     assert!(transcript.contains("sent 3 bytes: \"lo\\n\""));
+}
+
+#[test]
+fn writes_a_transmission_in_pieces_of_a_size() {
+    let outcome = run(
+        server("chopped").steps([
+            open(Hello::default()),
+            transmit(
+                Transmission::new()
+                    .frame(Frame::Line("hel"))
+                    .bytes("lo\n")
+                    .split_every(3),
+            ),
+            expect(Pattern::Lines(vec!["hel", "lo"])),
+        ]),
+        Behaviour::default(),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass);
+    let transcript = outcome.transcript.to_string();
+    assert!(transcript.contains("sent 3 bytes: \"hel\""), "{transcript}");
+    assert!(
+        transcript.contains("sent 3 bytes: \"\\nlo\""),
+        "{transcript}"
+    );
+    assert!(transcript.contains("sent 1 byte: \"\\n\""), "{transcript}");
 }
 
 #[test]

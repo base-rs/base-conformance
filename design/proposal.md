@@ -221,7 +221,7 @@ Decided by the user on 2026-12-26, as [question 3](#open-questions) records: cas
 The steps are:
 
 - open the connection with the suite's own handshake, or send a handshake written out in the case;
-- send a frame built field by field, including invalid values, or raw bytes, optionally split at given points;
+- send a frame built field by field, including invalid values, or raw bytes, optionally split at given points or every given number of bytes;
 - wait a duration;
 - close the sending direction;
 - expect a frame, a message, a close with one of a set of codes, a stream or connection error with one of a set of codes, the transport closing, or nothing within a duration;

@@ -49,6 +49,11 @@ pub fn every_step() -> Case<Echo> {
             expect_report(Pattern::Reported("x")),
             send(Frame::Filler(Integer::captured("size").plus(1))),
             send(Frame::Line("after")),
+            transmit(
+                Transmission::new()
+                    .frame(Frame::Line("chopped"))
+                    .split_every(3),
+            ),
         ])
 }
 
@@ -132,14 +137,14 @@ fn exports_frames_with_their_bytes_unless_they_depend_on_a_capture() {
             "feature": null,
             "steps": [
                 {"step": "open", "handshake": {"upper": false}},
-                {"step": "send", "payloads": [{"frame": {"Line": "SIZE?"}, "bytes": "53495a453f0a"}], "split": []},
+                {"step": "send", "payloads": [{"frame": {"Line": "SIZE?"}, "bytes": "53495a453f0a"}], "split": {"at": []}},
                 {
                     "step": "expect",
                     "window_seconds": null,
                     "alternatives": [{"expected": {"pattern": "Size", "description": "a size"}, "then": "continue", "verdict": {"kind": "pass"}, "capture": "size"}],
                     "otherwise": "requirement"
                 },
-                {"step": "send", "payloads": [{"frame": {"Filler": {"captured": "size", "offset": 0}}, "unencoded": "capture `size` was not set"}], "split": []},
+                {"step": "send", "payloads": [{"frame": {"Filler": {"captured": "size", "offset": 0}}, "unencoded": "capture `size` was not set"}], "split": {"at": []}},
                 {
                     "step": "expect",
                     "window_seconds": null,
@@ -180,13 +185,14 @@ fn exports_every_part_of_the_model() {
             "expect_nothing",
             "report",
             "send",
+            "send",
             "send"
         ]
     );
     assert_eq!(steps[1]["handshake"], json!({"upper": true}));
     assert_eq!(
         steps[2],
-        json!({"step": "send", "payloads": [{"bytes": "726177"}, {"frame": {"Line": "a"}, "bytes": "610a"}, {"frame": {"Filler": {"literal": 2}}, "bytes": "78780a"}], "split": [2, 4]})
+        json!({"step": "send", "payloads": [{"bytes": "726177"}, {"frame": {"Line": "a"}, "bytes": "610a"}, {"frame": {"Filler": {"literal": 2}}, "bytes": "78780a"}], "split": {"at": [2, 4]}})
     );
     assert_eq!(steps[3]["duration_seconds"], 0.005);
     assert_eq!(steps[5]["window_seconds"], 1.5);
@@ -215,6 +221,7 @@ fn exports_every_part_of_the_model() {
         steps[11]["payloads"][0],
         json!({"frame": {"Line": "after"}, "unencoded": "follows a frame that was not encoded: capture `size` was not set"})
     );
+    assert_eq!(steps[12]["split"], json!({"every": 3}));
     let fallback = &exported["cases"][1];
     assert_eq!(fallback["reference"], Json::Null);
     assert_eq!(
@@ -245,6 +252,12 @@ fn exports_captured_values() {
 #[should_panic(expected = "`split` takes increasing offsets from 1, not [2, 1]")]
 fn refuses_a_split_out_of_order() {
     let _ = Transmission::<Echo>::new().split([2, 1]);
+}
+
+#[test]
+#[should_panic(expected = "`split_every` takes a size from 1, not 0")]
+fn refuses_a_split_into_empty_pieces() {
+    let _ = Transmission::<Echo>::new().split_every(0);
 }
 
 #[test]
