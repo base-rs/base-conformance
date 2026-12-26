@@ -98,7 +98,7 @@ impl<F: Feature> Declaration<F> {
         })
     }
 
-    /// Checks the listed verdicts against a suite's cases, the cases of one role, as each role's test macro lists them: each entry needs a reason, names one of the cases, once, and that case must apply to the implementation. `cases` are every case's identifier with the function that builds it, so that only listed cases are built.
+    /// Checks the listed verdicts against a suite's cases, the cases of one role, as each role's test macro lists them: each entry needs a reason, names one of the cases, once, and that case must apply to the implementation. `cases` are each case's name in the suite's list with the function that builds it. Every case is built, one at a time and dropped once checked, so that every builder runs, as a suite's own coverage counts it, and a case whose identifier is not its name is found. Each case is then built twice in a test run, here and in its own test, which costs a suite whose cases are large to build that time once more.
     ///
     /// # Errors
     ///
@@ -107,21 +107,36 @@ impl<F: Feature> Declaration<F> {
         &self,
         cases: &[(&str, CaseBuilder<P>)],
     ) -> Result<(), Reason> {
-        let names: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
+        let mut problems = Reason::new("the implementation's expectations do not match the suite");
+        let mut names = Vec::with_capacity(cases.len());
+        let mut metadata = Vec::with_capacity(cases.len());
+        for &(name, build) in cases {
+            let case = build();
+            if case.identifier() != name {
+                problems.push(Reason::new(format!(
+                    "the suite's case `{name}` is named `{}`; a case's identifier must be its name in the suite's list",
+                    case.identifier()
+                )));
+            }
+            names.push(name);
+            metadata.push(case.metadata().clone());
+        }
         self.check_names(
             &names,
-            |index| cases[index].1().metadata().clone(),
-            Reason::new("the implementation's expectations do not match the suite"),
+            |index| &metadata[index],
+            problems,
             |case| Reason::new(format!("`{case}` names no case of the suite")),
+            true,
         )
     }
 
-    /// Checks the listed verdicts, the implementation's expectations as a `role`, against the suite's `cases` of that role, as [`check`](Self::check) does, saying when an entry names only a case of the other role.
+    /// Checks the listed verdicts, the implementation's expectations as a `role`, against the suite's `cases` of that role, as [`check`](Self::check) does, saying when an entry names only a case of the other role. Whether each listed case applies to the implementation is checked only when the features are `declared` for that role, as they are for the role a run tests.
     #[cfg(feature = "runner")]
     pub(crate) fn check_cases<P: Protocol<Feature = F>>(
         &self,
         cases: &[crate::Case<P>],
         role: crate::Role,
+        declared: bool,
     ) -> Result<(), Reason> {
         let named: Vec<&crate::Case<P>> = cases
             .iter()
@@ -130,7 +145,7 @@ impl<F: Feature> Declaration<F> {
         let names: Vec<&str> = named.iter().map(|case| case.identifier()).collect();
         self.check_names(
             &names,
-            |index| named[index].metadata().clone(),
+            |index| named[index].metadata(),
             Reason::new(format!(
                 "the implementation's {role} expectations do not match the suite's {role} cases"
             )),
@@ -143,16 +158,18 @@ impl<F: Feature> Declaration<F> {
                     None => missing,
                 }
             },
+            declared,
         )
     }
 
-    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, so that only listed cases are built, with the problems found nested under `problems` and an entry naming no case described by `missing`.
-    fn check_names(
+    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, with the problems found nested under `problems`, the problems already found, and an entry naming no case described by `missing`. Each listed case must apply to the implementation when the features are `declared` for the cases' role.
+    fn check_names<'m>(
         &self,
         names: &[&str],
-        metadata: impl Fn(usize) -> Metadata<F>,
+        metadata: impl Fn(usize) -> &'m Metadata<F>,
         mut problems: Reason,
         missing: impl Fn(&str) -> Reason,
+        declared: bool,
     ) -> Result<(), Reason> {
         for (index, entry) in self.expected.iter().enumerate() {
             let case = &entry.case;
@@ -167,7 +184,8 @@ impl<F: Feature> Declaration<F> {
             }
             match names.iter().position(|name| name == case) {
                 None => problems.push(missing(case)),
-                Some(index) => match self.applicability(&metadata(index)) {
+                Some(_) if !declared => {}
+                Some(index) => match self.applicability(metadata(index)) {
                     Applicability::Applicable => {}
                     Applicability::Unimplemented(reason) | Applicability::NotApplicable(reason) => {
                         problems.push(
@@ -192,5 +210,59 @@ impl<F: Feature> Declaration<F> {
         } else {
             Err(problems)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Declaration;
+    use crate::{ExpectedVerdict, Feature, FeatureCondition, Metadata, Origin, Reason, Role};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Upper;
+
+    impl Feature for Upper {
+        const ALL: &'static [Self] = &[Upper];
+
+        fn name(&self) -> &'static str {
+            "upper"
+        }
+    }
+
+    #[test]
+    fn holds_listed_cases_to_the_features_only_when_they_are_declared_for_the_cases_role() {
+        let metadata = Metadata {
+            identifier: "upper_case".into(),
+            role: Role::Server,
+            reference: None,
+            origin: Origin::Specification,
+            feature: Some(FeatureCondition::Requires(Upper)),
+        };
+        let declaration = Declaration::new(
+            [],
+            [
+                ExpectedVerdict::failing("upper_case", "x"),
+                ExpectedVerdict::failing("nothing", "x"),
+            ],
+        );
+        let check = |declared| {
+            declaration.check_names(
+                &["upper_case"],
+                |_| &metadata,
+                Reason::new("the expectations"),
+                |case| Reason::new(format!("`{case}` names no case")),
+                declared,
+            )
+        };
+        assert_eq!(
+            check(false).unwrap_err().to_string(),
+            "the expectations\n  `nothing` names no case"
+        );
+        assert!(
+            check(true)
+                .unwrap_err()
+                .to_string()
+                .contains("needs upper, which the implementation does not declare")
+        );
     }
 }

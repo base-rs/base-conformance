@@ -413,7 +413,7 @@ fn refuses_expectations_that_are_not_well_formed() {
             "roles.json",
             Some(r#"{"server": {}, "client": {}, "server": {}}"#)
         ),
-        "`server` is listed more than once"
+        "`server` is listed more than once in the expectations"
     );
     assert_eq!(
         refusal("role.json", Some(r#"{"peer": {}}"#)),
@@ -470,6 +470,25 @@ fn refuses_expectations_that_are_not_well_formed() {
             Some(r#"{"client": {"echoes_a_line": {"failing": "x"}}}"#)
         ),
         "the implementation's client expectations do not match the suite's client cases\n  `echoes_a_line` names no client case of the suite: observed only a server case"
+    );
+    // A client run checks the server's entries too, and gives every role's problems at once.
+    let both = path(&files, "both.json");
+    std::fs::write(
+        &both,
+        r#"{"server": {"pings": {"failing": "x"}}, "client": {"pings": {"failing": ""}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        error(&[
+            "run",
+            "--expect",
+            &both,
+            "--report",
+            &path(&files, "report.jsonl"),
+            "--",
+            "client"
+        ]),
+        "the implementation's expectations do not match the suite\n  the implementation's server expectations do not match the suite's server cases\n    `pings` names no server case of the suite: observed only a client case\n  the implementation's client expectations do not match the suite's client cases\n    `pings` is listed without a reason"
     );
 }
 
@@ -1230,6 +1249,30 @@ fn names_a_case_by_its_role_and_identifier() {
         (&client[1]["role"], &client[1]["verdict"]["kind"]),
         (&Json::from("client"), &Json::from("pass"))
     );
+    // The other role's entries are not held to the features declared to this run: a server may declare a feature its client does not.
+    std::fs::write(
+        &expectations,
+        r#"{"server": {"upper_case": {"non_strict": "answers late"}}, "client": {}}"#,
+    )
+    .unwrap();
+    let (result, summary) = execute_with(
+        &runner,
+        &[
+            "run",
+            "--case",
+            "echoes_a_line",
+            "--expect",
+            &expectations,
+            "--report",
+            &report,
+            "--",
+            "bash",
+            "-c",
+            CLIENT,
+            "bash",
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
     // Each role's transcript is kept apart.
     for (role, records) in [("server", &server), ("client", &client)] {
         let kept = files

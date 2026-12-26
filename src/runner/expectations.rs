@@ -103,7 +103,9 @@ pub(super) fn read(path: &Path) -> Result<Vec<(Role, Vec<ExpectedVerdict>)>, Rea
                     .with_expected("`server` or `client`")
             })?;
         if read.iter().any(|(listed, _)| *listed == role) {
-            return Err(Reason::new(format!("`{role}` is listed more than once")));
+            return Err(Reason::new(format!(
+                "`{role}` is listed more than once in the expectations"
+            )));
         }
         let mut listed = HashSet::with_capacity(entries.len());
         let entries = entries
