@@ -1,23 +1,27 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-/// `count` and the noun counted, singular for one, as in `1 byte` and `2 bytes`.
-pub(crate) fn counted(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{count} {plural}")
+use std::fmt;
+
+/// Displays a count and the noun counted, singular for one, as in `1 byte` and `2 bytes`: the count, the singular, then the plural.
+pub(crate) struct Counted<'a>(pub(crate) usize, pub(crate) &'a str, pub(crate) &'a str);
+
+impl fmt::Display for Counted<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(count, singular, plural) = *self;
+        let noun = if count == 1 { singular } else { plural };
+        write!(formatter, "{count} {noun}")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::counted;
+    use super::Counted;
 
     #[test]
     fn counts_one_in_the_singular() {
-        assert_eq!(counted(0, "byte", "bytes"), "0 bytes");
-        assert_eq!(counted(1, "byte", "bytes"), "1 byte");
-        assert_eq!(counted(2, "byte", "bytes"), "2 bytes");
+        assert_eq!(Counted(0, "byte", "bytes").to_string(), "0 bytes");
+        assert_eq!(Counted(1, "byte", "bytes").to_string(), "1 byte");
+        assert_eq!(Counted(2, "byte", "bytes").to_string(), "2 bytes");
     }
 }

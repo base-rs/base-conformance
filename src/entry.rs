@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use crate::counted::counted;
+use crate::counted::Counted;
 use crate::{Event, Protocol, Record};
 use std::fmt;
 use std::time::Duration;
@@ -35,13 +35,13 @@ impl<P: Protocol> fmt::Display for Entry<P> {
             Record::Sent(bytes) => write!(
                 formatter,
                 "{at:>12}  sent {}: {}",
-                counted(bytes.len(), "byte", "bytes"),
+                Counted(bytes.len(), "byte", "bytes"),
                 EscapedBytes(bytes)
             ),
             Record::Received(bytes) => write!(
                 formatter,
                 "{at:>12}  received {}: {}",
-                counted(bytes.len(), "byte", "bytes"),
+                Counted(bytes.len(), "byte", "bytes"),
                 EscapedBytes(bytes)
             ),
             Record::Observed(event) => {
@@ -85,7 +85,11 @@ impl fmt::Display for EscapedBytes<'_> {
         if rest == 0 {
             write!(formatter, "\"{escaped}\"")
         } else {
-            write!(formatter, "\"{escaped}\"… ({rest} more bytes)")
+            write!(
+                formatter,
+                "\"{escaped}\"… ({})",
+                Counted(rest, "more byte", "more bytes")
+            )
         }
     }
 }
@@ -100,5 +104,7 @@ mod tests {
         let long = vec![b'x'; 300];
         let shown = EscapedBytes(&long).to_string();
         assert!(shown.ends_with("\"… (44 more bytes)"), "{shown}");
+        let shown = EscapedBytes(&long[..257]).to_string();
+        assert!(shown.ends_with("\"… (1 more byte)"), "{shown}");
     }
 }

@@ -29,7 +29,7 @@ mod report;
 mod tls;
 mod upstream_verdict;
 
-use crate::counted::counted;
+use crate::counted::Counted;
 use crate::export::Export;
 use crate::network::{ClientCase, ServerCase, ServerTarget, WireProtocol};
 use crate::{
@@ -205,7 +205,7 @@ where
         )?;
         let mut text = format!(
             "{} with {upstream}\n",
-            counted(disagreements.len(), "disagreement", "disagreements")
+            Counted(disagreements.len(), "disagreement", "disagreements")
         );
         for disagreement in &disagreements {
             text.push_str(&format!("{disagreement}\n"));

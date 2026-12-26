@@ -4,7 +4,7 @@
 //! The runner's records: the JSON Lines report, its summary, and JUnit XML.
 
 use super::configuration::{Configuration, Target};
-use crate::counted::counted;
+use crate::counted::Counted;
 use crate::export::node::{self, Node};
 use crate::{ExpectedVerdict, Feature, Metadata, Reason, Verdict, VerdictKind};
 use std::path::PathBuf;
@@ -144,7 +144,7 @@ pub(super) fn summary<F>(suite: &str, results: &[CaseResult<F>], partial: bool) 
         .collect();
     let mut summary = format!(
         "{suite}: {}\n{}\n{} unexpected\n",
-        counted(results.len(), "case", "cases"),
+        Counted(results.len(), "case", "cases"),
         counts.join(", "),
         unexpected.len()
     );

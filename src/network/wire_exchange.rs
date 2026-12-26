@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::{Codec, ServerTarget, WireProtocol, failure};
-use crate::counted::counted;
+use crate::counted::Counted;
 use crate::{
     Captures, Closure, Deadline, Encoder, Event, Exchange, Payload, Reason, Record, Role,
     SendError, Transcript, Transmission,
@@ -215,7 +215,7 @@ impl<P: WireProtocol> WireExchange<P> {
                             ))
                             .with_observed(format!(
                                 "{written} of {} taken",
-                                counted(bytes.len(), "byte", "bytes")
+                                Counted(bytes.len(), "byte", "bytes")
                             )));
                     }
                     if written > recorded {
@@ -239,7 +239,7 @@ impl<P: WireProtocol> WireExchange<P> {
                 Err(error) => {
                     break Err(Reason::new(format!(
                         "writing {}",
-                        counted(bytes.len() - written, "byte", "bytes")
+                        Counted(bytes.len() - written, "byte", "bytes")
                     ))
                     .with_observed(error));
                 }
@@ -411,7 +411,7 @@ fn pieces(size: usize, offsets: &[usize]) -> Result<Vec<(usize, usize)>, Reason>
             return Err(Reason::new("split")
                 .with_expected(format!(
                     "offsets within the {} encoded",
-                    counted(size, "byte", "bytes")
+                    Counted(size, "byte", "bytes")
                 ))
                 .with_observed(format!("{offsets:?}")));
         }
