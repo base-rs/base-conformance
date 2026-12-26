@@ -414,20 +414,20 @@ fn pieces(size: usize, offsets: &[usize]) -> Result<Vec<(usize, usize)>, Reason>
     Ok(pieces)
 }
 
-/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `limit`, and configures the accepted stream with the protocol's `timeout`.
+/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `limit`, without end if it is too long for the clock to reach, and configures the accepted stream with the protocol's `timeout`.
 fn accept(
     listener: &TcpListener,
     client_finished: &AtomicBool,
     limit: Duration,
     timeout: Duration,
 ) -> Result<TcpStream, Reason> {
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now().checked_add(limit);
     loop {
         // Read before accepting, so that a client which connected and then finished is still accepted.
         let finished = client_finished.load(Ordering::Acquire);
         match listener.accept() {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if finished || Instant::now() >= deadline {
+                if finished || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     let observed = if finished {
                         "the client finished without connecting".to_owned()
                     } else {

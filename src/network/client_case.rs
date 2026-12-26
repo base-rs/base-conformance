@@ -14,7 +14,7 @@ use std::time::Duration;
 #[cfg(feature = "tls")]
 use super::TlsServer;
 
-/// How long the peer waits for the client under test to connect, unless [`ClientCase::connect_time_limit`] says otherwise: long enough for its process to start on a loaded machine, beyond the protocol's timeout for one expectation.
+/// How long the peer waits for the client under test to connect, unless [`ClientCase::connect_time_limit`] says otherwise: long enough for its process to start on a loaded machine, and beyond the protocol's timeout for one expectation as long as that is well under it, as upstream's two seconds are.
 const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// A client case, handed to the implementation's runner function, bound to a port of its own on loopback. The runner function runs the case with a closure that runs the real client against [`url`](Self::url) and returns what the client reports.

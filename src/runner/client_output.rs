@@ -69,6 +69,7 @@ impl ClientOutput {
         });
         // Once the reader has finished: whether the output closed, rather than passing the limit.
         let mut closed = None;
+        // Once the peer has finished: when the client is stopped, if its limit is not too long for the clock to reach.
         let mut deadline = None;
         let finished = loop {
             closed = closed.or_else(|| closing.try_recv().ok());
@@ -79,8 +80,8 @@ impl ClientOutput {
             }
             let now = Instant::now();
             match deadline {
-                Some(deadline) if now >= deadline => break false,
-                None if peer_finished() => deadline = Some(now + limit),
+                Some(Some(deadline)) if now >= deadline => break false,
+                None if peer_finished() => deadline = Some(now.checked_add(limit)),
                 _ => {}
             }
             thread::sleep(POLL_INTERVAL);
