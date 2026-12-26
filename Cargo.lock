@@ -135,6 +135,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bake-conformance"
+version = "0.0.0"
+dependencies = [
+ "bake",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bake-license"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

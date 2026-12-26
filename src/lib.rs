@@ -9,13 +9,14 @@
 //! - the interpreter and [`Session`], which run a case through an [`Exchange`] with the implementation under test;
 //! - [`Verdict`]s, graded as Autobahn grades them, each failure carrying a nested [`Reason`], and [`Transcript`]s of what was exchanged;
 //! - the implementation's [`Declaration`] of its optional features and expected verdicts, and strict grading against it;
-//! - [`expand_cases!`], the macro machinery that expands a suite's case list into named `#[test]` functions.
+//! - [`expand_cases!`], the macro machinery that expands a suite's case list into named `#[test]` functions, whether written by hand or generated from a vendored corpus as [`CorpusFile`]s.
 //!
 //! Suites live with their protocols, such as `base-http-websocket-conformance` in base-http; see the [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md).
 #![forbid(unsafe_code)]
 
 mod capture;
 mod case;
+mod corpus_file;
 mod declaration;
 mod encoder;
 mod exchange;
@@ -43,6 +44,7 @@ pub use case::{
     Body, Case, CaseBuilder, FeatureCondition, Function, Level, Metadata, Origin, Reference,
     Section,
 };
+pub use corpus_file::CorpusFile;
 pub use declaration::{Applicability, Declaration, ExpectedVerdict};
 pub use encoder::Encoder;
 pub use exchange::{Deadline, Exchange, SendError};

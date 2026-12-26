@@ -35,6 +35,22 @@
 /// In `tests` mode, the expansion imports the runner function, generates one `#[test]` per case in a module per section, and a `listed_verdicts` test that checks the expectations against the suite. Each test builds its case, checks that the case's identifier is the test's name, skips it with a printed note when it does not apply to the declared features, hands it to the runner function as the type that function takes, and grades the outcome, failing with the case's nested reason and transcript. Expectations are `name: non_strict("reason")` or `name: failing("reason")`; `unimplemented` is refused, since an implementation says it does not support a feature by not declaring it.
 ///
 /// In `list` mode, the expansion is a `Vec` of every case, for listings, export and the runner.
+///
+/// A corpus's case list is generated with its vendored files by `bake-conformance`'s `corpus:update`, as a hidden macro, such as `__hpack_test_case_corpus`, that appends the corpus's section to the arguments it is given and invokes the macro named first. The suite's case-list macro passes its arguments through it, before or after its own sections:
+///
+/// ```text
+/// macro_rules! __cases {
+///     ($($mode:tt)*) => {
+///         $crate::__hpack_test_case_corpus! { ($crate::__base_conformance::expand_cases) ($($mode)*) protocol: $crate::Hpack;
+///             static_table {
+///                 encodes_age => $crate::cases::encodes_age(),
+///             }
+///         }
+///     };
+/// }
+/// ```
+///
+/// Two corpora chain: the first is given the second's macro, `($crate::__second_corpus)`, followed by `($crate::__base_conformance::expand_cases)`.
 #[macro_export]
 macro_rules! expand_cases {
 	(
