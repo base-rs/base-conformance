@@ -98,7 +98,7 @@ impl<F: Feature> Declaration<F> {
         })
     }
 
-    /// Checks the listed verdicts against a suite's cases: each entry needs a reason, names one case of the suite, once, and that case must apply to the implementation. `cases` are every case's identifier with the function that builds it, so that only listed cases are built.
+    /// Checks the listed verdicts against a suite's cases, the cases of one role, as each role's test macro lists them: each entry needs a reason, names one of the cases, once, and that case must apply to the implementation. `cases` are every case's identifier with the function that builds it, so that only listed cases are built.
     ///
     /// # Errors
     ///
@@ -108,26 +108,52 @@ impl<F: Feature> Declaration<F> {
         cases: &[(&str, CaseBuilder<P>)],
     ) -> Result<(), Reason> {
         let names: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
-        self.check_names(&names, |index| cases[index].1().metadata().clone())
+        self.check_names(
+            &names,
+            |index| cases[index].1().metadata().clone(),
+            Reason::new("the implementation's expectations do not match the suite"),
+            |case| Reason::new(format!("`{case}` names no case of the suite")),
+        )
     }
 
-    /// Checks the listed verdicts against a suite's built cases, as [`check`](Self::check) does.
+    /// Checks the listed verdicts, the implementation's expectations as a `role`, against the suite's `cases` of that role, as [`check`](Self::check) does, saying when an entry names only a case of the other role.
     #[cfg(feature = "runner")]
     pub(crate) fn check_cases<P: Protocol<Feature = F>>(
         &self,
         cases: &[crate::Case<P>],
+        role: crate::Role,
     ) -> Result<(), Reason> {
-        let names: Vec<&str> = cases.iter().map(crate::Case::identifier).collect();
-        self.check_names(&names, |index| cases[index].metadata().clone())
+        let named: Vec<&crate::Case<P>> = cases
+            .iter()
+            .filter(|case| case.metadata().role == role)
+            .collect();
+        let names: Vec<&str> = named.iter().map(|case| case.identifier()).collect();
+        self.check_names(
+            &names,
+            |index| named[index].metadata().clone(),
+            Reason::new(format!(
+                "the implementation's {role} expectations do not match the suite's {role} cases"
+            )),
+            |case| {
+                let missing = Reason::new(format!("`{case}` names no {role} case of the suite"));
+                match cases.iter().find(|other| other.identifier() == case) {
+                    Some(other) => {
+                        missing.with_observed(format!("only a {} case", other.metadata().role))
+                    }
+                    None => missing,
+                }
+            },
+        )
     }
 
-    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, so that only listed cases are built.
+    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, so that only listed cases are built, with the problems found nested under `problems` and an entry naming no case described by `missing`.
     fn check_names(
         &self,
         names: &[&str],
         metadata: impl Fn(usize) -> Metadata<F>,
+        mut problems: Reason,
+        missing: impl Fn(&str) -> Reason,
     ) -> Result<(), Reason> {
-        let mut problems = Reason::new("the implementation's expectations do not match the suite");
         for (index, entry) in self.expected.iter().enumerate() {
             let case = &entry.case;
             if entry.reason.trim().is_empty() {
@@ -140,7 +166,7 @@ impl<F: Feature> Declaration<F> {
                 problems.push(Reason::new(format!("`{case}` is listed more than once")));
             }
             match names.iter().position(|name| name == case) {
-                None => problems.push(Reason::new(format!("`{case}` names no case of the suite"))),
+                None => problems.push(missing(case)),
                 Some(index) => match self.applicability(&metadata(index)) {
                     Applicability::Applicable => {}
                     Applicability::Unimplemented(reason) | Applicability::NotApplicable(reason) => {

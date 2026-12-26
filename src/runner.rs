@@ -13,7 +13,7 @@
 //!
 //! Its commands:
 //!
-//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. A case is named by its role and identifier, so `--case NAME` and the expectations name cases of the target's role, and a server case and a client case may share an identifier. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
+//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`, by role, which every run checks in full. A case is named by its role and identifier, so a server case and a client case may share an identifier, and `--case NAME` names a case of the target's role. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript, in a directory per role. It prints a summary by verdict, and fails when any verdict is not the one expected.
 //! - `list` prints the suite's cases with their references, steps and accepted alternatives, without running them.
 //! - `export` writes the cases in the language-independent form of [`export`](crate::export).
 //! - `compare UPSTREAM REPORT UPSTREAM_REPORT` reads upstream's report with the suite's reader for it and lists every case on which the two disagree, mapping cases by origin.
@@ -234,13 +234,21 @@ where
             .expectations
             .as_deref()
             .map_or(Ok(Vec::new()), expectations::read)?;
-        let declaration = Declaration::new(features, expected);
         let cases = (self.cases)();
         check_identifiers(&cases)?;
         let role = match &configuration.target {
             Target::Server { .. } => Role::Server,
             Target::Client(_) => Role::Client,
         };
+        // Both roles' expectations are checked, so that a mistake in either shows on any run.
+        let mut declaration = Declaration::new(features.clone(), []);
+        for (listed, entries) in expected {
+            let listing = Declaration::new(features.clone(), entries);
+            listing.check_cases(&cases, listed)?;
+            if listed == role {
+                declaration = listing;
+            }
+        }
         // A case is named by its role and identifier, and a run names the cases of its target's role.
         for name in &configuration.cases {
             let roles: Vec<Role> = cases
@@ -266,12 +274,6 @@ where
             .into_iter()
             .filter(|case| case.metadata().role == role)
             .collect();
-        declaration.check_cases(&cases).map_err(|problems| {
-            Reason::new(format!(
-                "the expectations for a {role} target, which name the suite's {role} cases"
-            ))
-            .with_nested(problems)
-        })?;
         if role == Role::Client && self.client_report.is_none() {
             return Err(Reason::new("a client under test").with_expected(
                 "a suite whose runner reads clients' reports, with `client_report`",
@@ -322,7 +324,7 @@ where
                 .map_err(|error| Reason::new("writing the JUnit report").with_observed(error))?;
         }
         let success = results.iter().all(|result| result.unexpected.is_none());
-        Ok((report::summary(P::NAME, &results, partial), success))
+        Ok((report::summary(P::NAME, role, &results, partial), success))
     }
 
     fn run_case(
@@ -376,8 +378,9 @@ where
                 if configuration.transcripts.is_some() || kept {
                     let transcript = outcome.transcript.to_string();
                     if let Some(directory) = &configuration.transcripts {
+                        let directory = directory.join(result.metadata.role.name());
                         let path = directory.join(format!("{identifier}.txt"));
-                        fs::create_dir_all(directory)
+                        fs::create_dir_all(&directory)
                             .and_then(|()| fs::write(&path, &transcript))
                             .map_err(|error| {
                                 Reason::new(format!("writing the transcript to {}", path.display()))
