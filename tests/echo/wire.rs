@@ -199,12 +199,12 @@ fn gives_up_accepting_a_client_that_never_connects() {
     let case = prepare::<ClientCase<Echo>>(pings()).unwrap();
     let outcome = case
         .run(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(2500));
+            std::thread::sleep(std::time::Duration::from_millis(10_500));
             "never connected".to_owned()
         })
         .into_outcome();
     assert!(
-        reason(&outcome).contains("accepting: expected a connection from the client under test, observed no connection within 2000 ms"),
+        reason(&outcome).contains("accepting: expected a connection from the client under test, observed no connection within 10000 ms"),
         "{}",
         reason(&outcome)
     );
@@ -367,7 +367,14 @@ fn holds_a_bounded_amount_of_what_an_implementation_sends_while_writing() {
             _ => 0,
         })
         .sum();
+    // The bound holds through the case, also while it expects what never decodes.
     assert!(received < 65 * 1024 * 1024, "{received}");
+    let transcript = outcome.transcript.to_string();
+    assert!(
+        transcript.contains("the codec has not decoded, the peer reads no more"),
+        "{}",
+        reason(&outcome)
+    );
 }
 
 #[test]

@@ -582,6 +582,9 @@ fn fails_when_it_cannot_write() {
 }
 
 /// The client under test: a shell script greeting the peer at the URL it is given, pinging it, and writing the reply.
+/// Connects to the case's URL, given as the script's first argument, on descriptor 3.
+const CONNECT: &str = "a=${1#*://}; a=${a%%/*}; exec 3<>/dev/tcp/${a%:*}/${a##*:}";
+
 const CLIENT: &str = "a=${1#*://}; a=${a%%/*}; exec 3<>/dev/tcp/${a%:*}/${a##*:}; printf 'HELLO\\nping\\n' >&3; read -r welcome <&3; read -r reply <&3; printf '%s\\n' \"$reply\"";
 
 #[test]
@@ -675,7 +678,7 @@ fn stops_a_client_that_writes_more_than_the_runner_keeps() {
         "exec cat /dev/zero",
     ]);
     assert_eq!(result, Ok(false));
-    // Without the limit, the client would run until the peer gave up waiting for its connection, 2 s, and for the time limit after, 2 s more.
+    // Without the limit, the client would run until the peer gave up waiting for its connection, 10 s, and for the time limit after, 2 s more.
     assert!(start.elapsed() < std::time::Duration::from_millis(1500));
 }
 
@@ -694,16 +697,16 @@ fn stops_a_client_that_does_not_exit() {
         "--",
         "bash",
         "-c",
-        "sleep 5; true",
+        "sleep 30; true",
     ]);
-    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    assert!(start.elapsed() < std::time::Duration::from_secs(13));
     assert_eq!(result, Ok(false));
     let pings = &records(&report)[1];
     // The limit runs once the peer has given up waiting for the client to connect.
     assert!(
         pings["verdict"]["reason"]
             .to_string()
-            .contains("no connection within 2000 ms"),
+            .contains("no connection within 10000 ms"),
         "{pings}"
     );
     let missing = execute(&["run", "--report", &report, "--", "/nonexistent/client"]);
@@ -716,11 +719,15 @@ fn stops_a_client_that_does_not_exit() {
         &report,
         "--client-time-limit",
         "0.2",
+        "--case",
+        "pings",
         "--",
         "bash",
         "-c",
-        "exec >&-; sleep 5",
+        &format!("{CONNECT}; exec >&-; sleep 30"),
+        "bash",
     ]);
+    // The client connects and sends nothing, so the case fails after its 2 s expectation.
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
     assert_eq!(result, Ok(false));
 }
@@ -731,9 +738,9 @@ fn stops_what_a_client_leaves_running() {
     let files = directory("left-running");
     let report = path(&files, "report.jsonl");
     let pid = path(&files, "pid");
-    // The client exits at once, leaving a process of its own behind: one that holds its standard output open, so that the client has not finished, and one that does not, so that it has.
+    // The client connects and exits at once, leaving a process of its own behind, which holds the connection: one that holds its standard output open, so that the client has not finished, and one that does not, so that it has.
     for output in ["", ">/dev/null"] {
-        let client = format!("sleep 30 {output} & echo $! > {pid}");
+        let client = format!("{CONNECT}; sleep 30 {output} & echo $! > {pid}");
         let start = std::time::Instant::now();
         let (result, _) = execute(&[
             "run",
@@ -741,12 +748,15 @@ fn stops_what_a_client_leaves_running() {
             &report,
             "--client-time-limit",
             "0.2",
+            "--case",
+            "pings",
             "--",
             "bash",
             "-c",
             &client,
+            "bash",
         ]);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert!(start.elapsed() < std::time::Duration::from_secs(4));
         assert_eq!(result, Ok(false));
         let pid = std::fs::read_to_string(&pid).unwrap();
         let status = format!("/proc/{}/stat", pid.trim());

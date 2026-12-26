@@ -304,6 +304,54 @@ fn reads_a_close_notify_that_arrives_with_the_last_line() {
 }
 
 #[test]
+fn reads_without_waiting_on_what_tls_could_not_write() {
+    // The implementation reads nothing after its handshake and answers once the peer has given up writing to it; the peer reads the answer when it arrives, without first waiting to write what TLS still holds.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut connection = ServerConnection::new(server_configuration()).unwrap();
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream).unwrap();
+        }
+        thread::sleep(std::time::Duration::from_millis(2600));
+        connection.writer().write_all(b"WELCOME\n").unwrap();
+        connection.complete_io(&mut stream).unwrap();
+        thread::sleep(std::time::Duration::from_secs(4));
+    });
+    let line: &'static str = Box::leak("x".repeat(1023).into_boxed_str());
+    let transmission = (0..16 * 1024).fold(Transmission::new(), |transmission, _| {
+        transmission.frame(Frame::Line(line))
+    });
+    let outcome = run(
+        server("unread").steps([
+            connect(),
+            transmit(transmission),
+            within(
+                milliseconds(5000),
+                [on(Pattern::Line("WELCOME"), end(Verdict::Pass))],
+            ),
+        ]),
+        target(address, true),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+    let arrived = outcome
+        .transcript
+        .entries()
+        .iter()
+        .find_map(|entry| match entry.record {
+            Record::Received(_) => entry.at,
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        arrived < std::time::Duration::from_millis(3400),
+        "{}",
+        outcome.transcript
+    );
+}
+
+#[test]
 fn reads_while_it_writes_over_tls() {
     let outcome = run(
         crate::wire::echoes_a_large_transmission(),

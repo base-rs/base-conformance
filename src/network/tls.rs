@@ -29,7 +29,6 @@ where
     C: DerefMut<Target = ConnectionCommon<S>> + Send + 'static,
 {
     let mut transport = TlsTransport { connection, socket };
-    // Each read waits only for what remains of `timeout`, so that an implementation trickling its handshake cannot hold the case past it.
     let deadline = Instant::now() + timeout;
     let late = || {
         io::Error::new(
@@ -37,19 +36,32 @@ where
             format!("not complete within {} ms", timeout.as_millis()),
         )
     };
+    // Each write and read waits only for what remains of the handshake's time, so that an implementation trickling its handshake, or not reading it, cannot hold the case past it.
     let mut step = || {
-        transport.drain().and_then(|()| {
-            if !transport.connection.is_handshaking() {
-                return Ok(true);
-            }
-            deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero())
-                .ok_or(io::Error::from(ErrorKind::TimedOut))
-                .and_then(|remaining| transport.socket.set_read_timeout(Some(remaining)))
-                .and_then(|()| transport.connection.read_tls(&mut transport.socket))
-                .map_err(|error| if blocked(&error) { late() } else { error })
-                .and_then(|read| {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or(io::Error::from(ErrorKind::TimedOut))
+            .and_then(|remaining| {
+                transport
+                    .socket
+                    .set_read_timeout(Some(remaining))
+                    .and_then(|()| transport.socket.set_write_timeout(Some(remaining)))
+            })
+            .and_then(|()| transport.drain())
+            .and_then(|()| {
+                if !transport.connection.is_handshaking() {
+                    return Ok(None);
+                }
+                transport
+                    .connection
+                    .read_tls(&mut transport.socket)
+                    .map(Some)
+            })
+            .map_err(|error| if blocked(&error) { late() } else { error })
+            .and_then(|read| match read {
+                None => Ok(true),
+                Some(read) => {
                     if read == 0 {
                         return Err(ErrorKind::UnexpectedEof.into());
                     }
@@ -59,8 +71,8 @@ where
                     processed
                         .map(|_| false)
                         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
-                })
-        })
+                }
+            })
     };
     while !step().map_err(failure("the TLS handshake"))? {}
     Ok(Box::new(transport))
@@ -116,8 +128,13 @@ where
         }
         self.connection.read_tls(&mut self.socket)?;
         let processed = self.connection.process_new_packets();
-        // What TLS answers, such as an alert for what it could not process, goes out as far as the socket takes it now; a failure to write it shows on the next write.
-        let _ = self.drain();
+        // What TLS answers, such as an alert for what it could not process, goes out as far as the socket takes it at once, so that a read never waits on a write; a failure to write it shows on the next write.
+        if self.connection.wants_write() {
+            let _ = self.socket.set_nonblocking(true).and_then(|()| {
+                let drained = self.drain();
+                self.socket.set_nonblocking(false).and(drained)
+            });
+        }
         processed.map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
         self.connection.reader().read(buffer)
     }

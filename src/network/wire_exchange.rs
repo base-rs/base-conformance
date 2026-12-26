@@ -19,8 +19,11 @@ use super::TlsServer;
 /// How much the peer asks the socket for in one read.
 const READ_SIZE: usize = 64 * 1024;
 
-/// The size of what the implementation sends that the peer holds unread while it writes, after which it stops reading until its write is done, so that an implementation which sends without end cannot exhaust its memory; an implementation that will not read until the peer reads then fails the write.
+/// The size of what the implementation sends that the peer holds undecoded, after which it stops reading, so that an implementation which sends without end cannot exhaust its memory: a write then fails once the implementation stops reading too, and an expectation once its time is up. The transcript holds a copy of what is read.
 const BUFFER_LIMIT: usize = 64 * 1024 * 1024;
+
+/// How long the peer waits, at the least, for the client under test to connect: long enough for its process to start on a loaded machine, beyond the protocol's timeout for one expectation.
+const ACCEPT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long the peer sleeps between attempts to accept the client under test.
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
@@ -125,6 +128,11 @@ impl<P: WireProtocol> WireExchange<P> {
         }
     }
 
+    /// Whether the peer holds as much undecoded as it will.
+    fn full(&self) -> bool {
+        self.buffer.len() - self.consumed >= BUFFER_LIMIT
+    }
+
     /// Reads once from `stream`, waiting no later than `deadline`, or without waiting when there is none.
     fn read(&mut self, deadline: Option<Instant>, transcript: &mut Transcript<P>) -> Arrival {
         let remaining = match deadline {
@@ -213,9 +221,7 @@ impl<P: WireProtocol> WireExchange<P> {
                         recorded = written;
                     }
                     let mut arrived = false;
-                    let open = |exchange: &Self| {
-                        exchange.closed.is_none() && exchange.buffer.len() < BUFFER_LIMIT
-                    };
+                    let open = |exchange: &Self| exchange.closed.is_none() && !exchange.full();
                     while open(self) && self.read(None, transcript) == Arrival::Something {
                         arrived = true;
                     }
@@ -351,6 +357,20 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
             if let Some(closure) = self.closed {
                 return Some(Event::Closed(closure));
             }
+            if self.full() {
+                transcript.push(
+                    Some(self.start.elapsed()),
+                    Record::Note(
+                        format!(
+                            "reading: holding {} bytes the codec has not decoded, the peer reads no more",
+                            self.buffer.len() - self.consumed
+                        )
+                        .into(),
+                    ),
+                );
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                return None;
+            }
             if self.read(Some(deadline), transcript) == Arrival::Late {
                 return None;
             }
@@ -393,13 +413,14 @@ fn pieces(size: usize, offsets: &[usize]) -> Result<Vec<(usize, usize)>, Reason>
     Ok(pieces)
 }
 
-/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting.
+/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `timeout`, the protocol's, or [`ACCEPT_TIME_LIMIT`] if longer.
 fn accept(
     listener: &TcpListener,
     client_finished: &AtomicBool,
     timeout: Duration,
 ) -> Result<TcpStream, Reason> {
-    let deadline = Instant::now() + timeout;
+    let limit = timeout.max(ACCEPT_TIME_LIMIT);
+    let deadline = Instant::now() + limit;
     loop {
         // Read before accepting, so that a client which connected and then finished is still accepted.
         let finished = client_finished.load(Ordering::Acquire);
@@ -409,7 +430,7 @@ fn accept(
                     let observed = if finished {
                         "the client finished without connecting".to_owned()
                     } else {
-                        format!("no connection within {} ms", timeout.as_millis())
+                        format!("no connection within {} ms", limit.as_millis())
                     };
                     return Err(Reason::new("accepting")
                         .with_expected("a connection from the client under test")
