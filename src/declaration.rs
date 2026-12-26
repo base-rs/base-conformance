@@ -98,7 +98,7 @@ impl<F: Feature> Declaration<F> {
         })
     }
 
-    /// Checks the listed verdicts against a suite's cases: each entry needs a reason, names one case of the suite, once, and that case must apply to the implementation. `cases` are every case's identifier with the function that builds it, so that only listed cases are built.
+    /// Checks the listed verdicts against a suite's cases: each entry needs a reason, names one case of the suite, once, and that case must apply to the implementation. `cases` are each case's name in the suite's list with the function that builds it. Every case is built, one at a time and dropped once checked, so that every builder runs, as a suite's own coverage counts it, and a case whose identifier is not its name is found. Each case is then built twice in a test run, here and in its own test, which costs a suite whose cases are large to build that time once more.
     ///
     /// # Errors
     ///
@@ -107,8 +107,21 @@ impl<F: Feature> Declaration<F> {
         &self,
         cases: &[(&str, CaseBuilder<P>)],
     ) -> Result<(), Reason> {
-        let names: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
-        self.check_names(&names, |index| cases[index].1().metadata().clone())
+        let mut problems = Reason::new("the implementation's expectations do not match the suite");
+        let mut names = Vec::with_capacity(cases.len());
+        let mut metadata = Vec::with_capacity(cases.len());
+        for &(name, build) in cases {
+            let case = build();
+            if case.identifier() != name {
+                problems.push(Reason::new(format!(
+                    "the suite's case `{name}` is named `{}`; a case's identifier must be its name in the suite's list",
+                    case.identifier()
+                )));
+            }
+            names.push(name);
+            metadata.push(case.metadata().clone());
+        }
+        self.check_names(&names, |index| &metadata[index], problems)
     }
 
     /// Checks the listed verdicts against a suite's built cases, as [`check`](Self::check) does.
@@ -118,16 +131,20 @@ impl<F: Feature> Declaration<F> {
         cases: &[crate::Case<P>],
     ) -> Result<(), Reason> {
         let names: Vec<&str> = cases.iter().map(crate::Case::identifier).collect();
-        self.check_names(&names, |index| cases[index].metadata().clone())
+        self.check_names(
+            &names,
+            |index| cases[index].metadata(),
+            Reason::new("the implementation's expectations do not match the suite"),
+        )
     }
 
-    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, so that only listed cases are built.
-    fn check_names(
+    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, adding what is wrong to `problems`, the problems already found.
+    fn check_names<'m>(
         &self,
         names: &[&str],
-        metadata: impl Fn(usize) -> Metadata<F>,
+        metadata: impl Fn(usize) -> &'m Metadata<F>,
+        mut problems: Reason,
     ) -> Result<(), Reason> {
-        let mut problems = Reason::new("the implementation's expectations do not match the suite");
         for (index, entry) in self.expected.iter().enumerate() {
             let case = &entry.case;
             if entry.reason.trim().is_empty() {
@@ -141,7 +158,7 @@ impl<F: Feature> Declaration<F> {
             }
             match names.iter().position(|name| name == case) {
                 None => problems.push(Reason::new(format!("`{case}` names no case of the suite"))),
-                Some(index) => match self.applicability(&metadata(index)) {
+                Some(index) => match self.applicability(metadata(index)) {
                     Applicability::Applicable => {}
                     Applicability::Unimplemented(reason) | Applicability::NotApplicable(reason) => {
                         problems.push(
