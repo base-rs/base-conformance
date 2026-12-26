@@ -51,15 +51,25 @@ impl Tls {
             .map(|protocol| protocol.as_bytes().to_vec())
             .collect();
         match &configuration.target {
-            Target::Server(address) => {
+            Target::Server { host, .. } => {
+                // The runner has no roots of its own to trust: a server under test is trusted as the run says.
+                let path = configuration.trust_root.as_ref().ok_or_else(|| {
+                    Reason::new("TLS for a server under test")
+                        .with_expected("`--trust-root FILE`, the certificates to trust")
+                })?;
                 let mut roots = RootCertStore::empty();
-                if let Some(path) = &configuration.trust_root {
-                    roots.add_parsable_certificates(certificates(path)?);
+                let (added, _) = roots.add_parsable_certificates(certificates(path)?);
+                if added == 0 {
+                    return Err(
+                        Reason::new(format!("the certificates in {}", path.display()))
+                            .with_expected("a certificate to trust")
+                            .with_observed("none"),
+                    );
                 }
                 let name = configuration
                     .server_name
                     .clone()
-                    .unwrap_or_else(|| address.ip().to_string());
+                    .unwrap_or_else(|| host.clone());
                 let name = ServerName::try_from(name.clone())
                     .map_err(failure(format!("the server name `{name}`")))?;
                 let mut client = ClientConfig::builder_with_provider(Arc::clone(provider))

@@ -3,7 +3,7 @@
 
 //! The wire driver over TLS, with rustls's ring provider and a self-signed certificate for `localhost`.
 
-use crate::protocol::{Echo, Frame, Hello};
+use crate::protocol::{Echo, Frame, Hello, Pattern};
 use crate::tcp;
 use base_conformance::network::{ClientCase, ServerCase, ServerTarget, TlsClient, TlsServer};
 use base_conformance::*;
@@ -133,6 +133,52 @@ fn treats_a_close_without_close_notify_as_the_end_of_the_stream() {
             .transcript
             .to_string()
             .contains("observed the transport closed")
+    );
+    assert!(
+        outcome
+            .transcript
+            .to_string()
+            .contains("note: the transport closed without TLS's close_notify")
+    );
+}
+
+#[test]
+fn resets_on_what_tls_cannot_process() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut connection = ServerConnection::new(server_configuration()).unwrap();
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream).unwrap();
+        }
+        // An application data record that no key decrypts.
+        let _ = stream.write_all(b"\x17\x03\x03\x00\x20abcdefghijklmnopqrstuvwxyz012345");
+        thread::sleep(std::time::Duration::from_secs(1));
+    });
+    let outcome = run(
+        server("garbled").steps([connect(), expect(Pattern::AnyLine)]),
+        target(address, true),
+    );
+    assert_eq!(outcome.verdict.kind(), VerdictKind::Fail);
+    let transcript = outcome.transcript.to_string();
+    assert!(transcript.contains("note: reading: "), "{transcript}");
+    assert!(
+        transcript.contains("the transport was reset"),
+        "{transcript}"
+    );
+}
+
+#[test]
+fn reads_while_it_writes_over_tls() {
+    let outcome = run(
+        crate::wire::echoes_a_large_transmission(),
+        target(serve(true), true),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass, "{:?}", outcome.verdict);
+    assert_eq!(
+        crate::wire::sizes(&outcome.transcript),
+        (6 + 16 * 1024 * 1024, 8 + 16 * 1024 * 1024)
     );
 }
 

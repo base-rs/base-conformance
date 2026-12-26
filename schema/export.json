@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/base-rs/base-conformance/blob/main/schema/export.json",
+  "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/export.json",
   "title": "base-conformance export, version 1",
   "description": "A conformance suite's cases, generated from its Rust values. A suite's own frames, handshakes and patterns are described by the suite.",
   "type": "object",

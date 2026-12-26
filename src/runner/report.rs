@@ -10,7 +10,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// The version of the report's records, which changes whenever their form does.
-pub(super) const VERSION: u64 = 1;
+pub const VERSION: u64 = 1;
+
+/// The JSON Schema of the report's records, `schema/report.json`, which refers to the export's schema, [`export::SCHEMA`](crate::export::SCHEMA), for what the two share.
+pub const SCHEMA: &str = include_str!("../../schema/report.json");
 
 /// One case's result in a run.
 pub(super) struct CaseResult<F> {
@@ -35,9 +38,9 @@ fn line(node: &Node<'_, ()>) -> String {
 /// The report's first record: the suite, the target, the declared features, and whether the run was filtered, in which case the report is partial and not evidence.
 pub(super) fn header(suite: &str, configuration: &Configuration, features: &[&str]) -> String {
     let target = match &configuration.target {
-        Target::Server(address) => Node::Map(vec![
+        Target::Server { name, .. } => Node::Map(vec![
             ("role", Node::text("server")),
-            ("address", Node::text(address.to_string())),
+            ("address", Node::text(name)),
         ]),
         Target::Client(command) => Node::Map(vec![
             ("role", Node::text("client")),
@@ -159,11 +162,23 @@ pub(super) fn summary<F>(suite: &str, results: &[CaseResult<F>], partial: bool) 
     summary
 }
 
+/// `text` as XML character data or an attribute's value. XML 1.0 has no form at all for most control characters, not even a reference, so they are written as Rust writes them escaped, as reasons write the bytes an implementation sent.
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\t' | '\n' | '\r' => escaped.push(character),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                escaped.extend(character.escape_unicode())
+            }
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 /// The results as JUnit XML, as h2spec writes it: an unexpected verdict is a failure, with its reason and transcript, and a case that did not run is skipped.
@@ -213,4 +228,17 @@ pub(super) fn junit<F>(suite: &str, results: &[CaseResult<F>]) -> String {
     }
     xml.push_str("  </testsuite>\n</testsuites>\n");
     xml
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape;
+
+    #[test]
+    fn escapes_what_xml_cannot_hold() {
+        assert_eq!(
+            escape("a\u{1}b\t\n\r<&>\"\u{fffe}\u{ffff}\u{1b}é"),
+            "a\\u{1}b\t\n\r&lt;&amp;&gt;&quot;\\u{fffe}\\u{ffff}\\u{1b}é"
+        );
+    }
 }

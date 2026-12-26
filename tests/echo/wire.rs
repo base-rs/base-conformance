@@ -3,7 +3,7 @@
 
 //! The wire driver over loopback, with a real echo server and client as the implementation under test.
 
-use crate::protocol::{Echo, Frame, Hello, Pattern};
+use crate::protocol::{Echo, Feature, Frame, Hello, Pattern};
 use crate::tcp::{self, Behaviour};
 use base_conformance::network::{ClientCase, ServerCase, ServerTarget};
 use base_conformance::*;
@@ -109,6 +109,105 @@ fn fails_when_the_server_cannot_be_reached() {
         .run(address)
         .into_outcome();
     assert!(reason(&outcome).contains(&format!("connecting to {address}: observed ")));
+    // Without a connection the case cannot check what it states, so it fails whatever its level.
+    let informational = prepare::<ServerCase<Echo>>(Case::server("unreached").steps([connect()]))
+        .unwrap()
+        .run(address)
+        .into_outcome();
+    assert_eq!(informational.verdict.kind(), VerdictKind::Fail);
+}
+
+#[test]
+fn connects_to_the_first_address_that_accepts() {
+    let unreachable = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let address = tcp::serve(Behaviour::default());
+    let target = ServerTarget::resolve(&[unreachable, address][..]).unwrap();
+    assert_eq!(target.addresses(), [unreachable, address]);
+    assert_eq!(target.address(), unreachable);
+    let outcome = prepare::<ServerCase<Echo>>(crate::suite::cases::echoes_a_line())
+        .unwrap()
+        .run(target)
+        .into_outcome();
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+    let neither = ServerTarget::resolve(&[unreachable, unreachable][..]).unwrap();
+    let outcome = prepare::<ServerCase<Echo>>(server("unreached").steps([connect()]))
+        .unwrap()
+        .run(neither)
+        .into_outcome();
+    assert!(
+        reason(&outcome).contains(&format!(
+            "connecting to {unreachable} or {unreachable}: observed "
+        )),
+        "{}",
+        reason(&outcome)
+    );
+    assert_eq!(
+        ServerTarget::resolve(&[][..]).unwrap_err().to_string(),
+        "the name resolves to no address"
+    );
+}
+
+#[test]
+fn fails_a_declared_feature_declined_in_the_handshake_whatever_the_level() {
+    // The handshake is the case's precondition: an implementation declining what it declares fails, though the case states only a `SHOULD`.
+    let case = Case::server("should_upper")
+        .reference(Section::new("Echo", "3"), Level::Should, "x")
+        .feature(Feature::Upper)
+        .steps([
+            open(Hello { upper: true }),
+            send(Frame::Line("a")),
+            expect(Pattern::Line("A")),
+        ]);
+    let outcome = ServerCase::prepare(CaseRun::new(case, vec![Feature::Upper]))
+        .unwrap()
+        .run(tcp::serve(Behaviour {
+            declines_upper: true,
+            ..Behaviour::default()
+        }))
+        .into_outcome();
+    assert_eq!(
+        outcome.verdict.kind(),
+        VerdictKind::Fail,
+        "{}",
+        outcome.transcript
+    );
+    assert!(
+        reason(&outcome).contains("handshake step"),
+        "{}",
+        reason(&outcome)
+    );
+}
+
+#[test]
+fn grades_a_case_no_requirement_applies_to_as_informational_however_it_ends() {
+    let outcome = run(
+        Case::server("records").steps([
+            open(Hello::default()),
+            send(Frame::Line("a")),
+            within(seconds(1), [on(Pattern::Line("a"), end(Verdict::Pass))]),
+        ]),
+        Behaviour::default(),
+    );
+    assert_eq!(outcome.verdict.kind(), VerdictKind::Informational);
+}
+
+#[test]
+fn gives_up_accepting_a_client_that_never_connects() {
+    let case = prepare::<ClientCase<Echo>>(pings()).unwrap();
+    let outcome = case
+        .run(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            "never connected".to_owned()
+        })
+        .into_outcome();
+    assert!(
+        reason(&outcome).contains("accepting: expected a connection from the client under test, observed no connection within 2000 ms"),
+        "{}",
+        reason(&outcome)
+    );
 }
 
 #[test]
@@ -121,19 +220,142 @@ fn connects_once() {
 }
 
 #[test]
-fn notes_sending_before_connecting() {
+fn fails_a_step_that_needs_the_connection_before_connecting() {
+    for step in [
+        send(Frame::Line("a")),
+        close_sending(),
+        expect(Pattern::AnyLine),
+        expect_nothing_for(milliseconds(10)),
+    ] {
+        let outcome = run(server("early").steps([step]), Behaviour::default());
+        assert_eq!(outcome.verdict.kind(), VerdictKind::Fail);
+        assert!(
+            reason(&outcome).ends_with(
+                "the connection: expected a step that connects first, observed not connected"
+            ),
+            "{}",
+            reason(&outcome)
+        );
+    }
+}
+
+#[test]
+fn stops_waiting_once_the_transport_closes() {
+    // A pattern that ignores what does not concern it, as a report does an event of the transport, stays pending at the close; nothing can follow it, so the window is not waited out.
+    let start = std::time::Instant::now();
     let outcome = run(
-        server("early").steps([
-            send(Frame::Line("a")),
-            close_sending(),
-            expect_nothing_for(milliseconds(10)),
+        server("closed").steps([
+            open(Hello::default()),
+            send(Frame::Line("QUIT")),
+            within(
+                seconds(30),
+                [on(Pattern::Reported("x"), end(Verdict::Pass))],
+            ),
         ]),
         Behaviour::default(),
     );
-    assert_eq!(outcome.verdict, Verdict::Pass);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(
+        reason(&outcome).ends_with(
+            "within 30 s: expected the report \"x\", ending with pass, observed the transport closing before anything matched"
+        ),
+        "{}",
+        reason(&outcome)
+    );
+    assert_eq!(
+        outcome
+            .transcript
+            .to_string()
+            .matches("the transport closed")
+            .count(),
+        1
+    );
+}
+
+/// A case sending 16 MiB as lines the implementation echoes as each arrives, so that it writes while the peer is still writing, as Autobahn's section 9 has an implementation echo messages of up to 16 MiB: more than both sides' socket buffers hold.
+pub fn echoes_a_large_transmission() -> Case<Echo> {
+    let line: &'static str = Box::leak("x".repeat(1023).into_boxed_str());
+    let count = 16 * 1024;
+    let transmission = (0..count).fold(Transmission::new(), |transmission, _| {
+        transmission.frame(Frame::Line(line))
+    });
+    server("large").steps([
+        open(Hello::default()),
+        transmit(transmission),
+        expect(Pattern::Lines(vec![line; count])),
+    ])
+}
+
+/// The size of what a transcript records as sent and as received.
+pub fn sizes(transcript: &Transcript<Echo>) -> (usize, usize) {
+    transcript
+        .entries()
+        .iter()
+        .fold((0, 0), |(sent, received), entry| match &entry.record {
+            Record::Sent(bytes) => (sent + bytes.len(), received),
+            Record::Received(bytes) => (sent, received + bytes.len()),
+            _ => (sent, received),
+        })
+}
+
+#[test]
+fn reads_while_it_writes_to_an_implementation_that_echoes() {
+    let outcome = run(echoes_a_large_transmission(), Behaviour::default());
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", reason(&outcome));
+    let total = 6 + 16 * 1024 * 1024;
+    assert_eq!(sizes(&outcome.transcript), (total, 8 + 16 * 1024 * 1024));
+}
+
+#[test]
+fn gives_up_writing_to_an_implementation_that_does_not_read() {
+    let outcome = run(
+        echoes_a_large_transmission(),
+        Behaviour {
+            stalls: true,
+            ..Behaviour::default()
+        },
+    );
+    let note = outcome
+        .transcript
+        .entries()
+        .iter()
+        .find_map(|entry| match &entry.record {
+            Record::Note(note) if note.starts_with("writing") => Some(note.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(
+        note.contains("writing: expected the implementation to read within 2000 ms, observed "),
+        "{note}"
+    );
+    // What the socket took before it stalled is recorded as sent.
+    let (sent, _) = sizes(&outcome.transcript);
+    let taken: usize = note
+        .split("observed ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|taken| taken.parse().ok())
+        .unwrap();
+    assert_eq!(sent, 6 + taken);
+    assert!(taken > 0 && taken < 16 * 1024 * 1024);
+}
+
+#[test]
+fn gives_up_writing_to_an_implementation_that_has_closed_its_side_and_does_not_read() {
+    let outcome = run(
+        echoes_a_large_transmission(),
+        Behaviour {
+            half_closes: true,
+            ..Behaviour::default()
+        },
+    );
     let transcript = outcome.transcript.to_string();
-    assert!(transcript.contains("note: writing: observed not connected"));
-    assert!(transcript.contains("note: closing the sending direction: observed not connected"));
+    assert!(
+        transcript.contains("note: writing: expected the implementation to read within 2000 ms"),
+        "{}",
+        reason(&outcome)
+    );
+    assert!(transcript.contains("observed the transport closed"));
 }
 
 #[test]
@@ -229,18 +451,9 @@ fn fails_a_case_that_cannot_be_encoded() {
         Behaviour::default(),
     );
     assert!(
-        reason(&split).ends_with(
-            "split: expected increasing offsets within the 3 bytes encoded, observed [5]"
-        )
+        reason(&split)
+            .ends_with("split: expected offsets within the 3 bytes encoded, observed [5]")
     );
-    let unordered = run(
-        server("unordered").steps([
-            connect(),
-            transmit(Transmission::new().bytes("abcd").split([2, 1])),
-        ]),
-        Behaviour::default(),
-    );
-    assert!(reason(&unordered).ends_with("observed [2, 1]"));
     let missing = run(
         server("missing").steps([connect(), send(Frame::Filler(Integer::captured("size")))]),
         Behaviour::default(),

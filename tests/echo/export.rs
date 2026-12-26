@@ -73,7 +73,7 @@ fn export(cases: &[Case<Echo>]) -> Json {
 #[test]
 fn matches_the_schema() {
     let mut compiler = boon::Compiler::new();
-    let url = "https://github.com/base-rs/base-conformance/blob/main/schema/export.json";
+    let url = "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/export.json";
     compiler
         .add_resource(url, serde_json::from_str(SCHEMA).unwrap())
         .unwrap();
@@ -239,4 +239,16 @@ fn exports_captured_values() {
         serde_json::to_value(Value::Bytes(vec![0, 255])).unwrap(),
         json!({"bytes": "00ff"})
     );
+}
+
+#[test]
+#[should_panic(expected = "`split` takes increasing offsets from 1, not [2, 1]")]
+fn refuses_a_split_out_of_order() {
+    let _ = Transmission::<Echo>::new().split([2, 1]);
+}
+
+#[test]
+#[should_panic(expected = "`split` takes increasing offsets from 1, not [0]")]
+fn refuses_a_split_at_the_start() {
+    let _ = Transmission::<Echo>::new().split([0]);
 }

@@ -77,8 +77,11 @@ impl<'e, P: Protocol> Session<'e, P> {
         self.transcript
     }
 
-    /// The next event within `duration`, recorded in the transcript, or `None` when nothing arrives in time. For fallback cases.
+    /// The next event within `duration`, recorded in the transcript, or `None` when nothing arrives in time, or before the case has connected. For fallback cases.
     pub fn receive(&mut self, duration: std::time::Duration) -> Option<&Event<P>> {
+        if !self.exchange.connected() {
+            return None;
+        }
         let deadline = self.exchange.deadline(duration);
         let event = self.exchange.receive(&deadline, &mut self.transcript)?;
         let at = self.exchange.elapsed();
@@ -105,12 +108,24 @@ impl<'e, P: Protocol> Session<'e, P> {
 
     /// Runs one step.
     pub fn run(&mut self, step: &Step<P>) -> Flow {
+        if step.uses_connection() && !self.exchange.connected() {
+            // Nothing can be sent or observed without a connection: the case is missing its `connect` or `open`.
+            return Flow::End(Verdict::Fail(
+                Reason::new("the connection")
+                    .with_expected("a step that connects first")
+                    .with_observed("not connected"),
+            ));
+        }
         match step {
             Step::Connect => self.connect(),
             Step::Open(handshake) => match self.connect() {
                 Flow::Continue(_) => {
+                    // The handshake is the case's precondition: an implementation that declines a feature it declares fails, as an unmet `MUST` does, whatever the case's own level.
                     let steps = P::handshake(handshake, self.role, self.features);
-                    self.run_steps("handshake step", &steps)
+                    let level = std::mem::replace(&mut self.level, Level::Must);
+                    let flow = self.run_steps("handshake step", &steps);
+                    self.level = level;
+                    flow
                 }
                 ended => ended,
             },
@@ -155,7 +170,8 @@ impl<'e, P: Protocol> Session<'e, P> {
     fn connect(&mut self) -> Flow {
         match self.exchange.connect(&mut self.transcript) {
             Ok(()) => Flow::Continue(Verdict::Pass),
-            Err(reason) => Flow::End(self.level.unmet(Reason::new("connect").with_nested(reason))),
+            // Without a connection the case cannot check what it states, whatever its level.
+            Err(reason) => Flow::End(Verdict::Fail(Reason::new("connect").with_nested(reason))),
         }
     }
 
@@ -182,10 +198,11 @@ impl<'e, P: Protocol> Session<'e, P> {
                 self.exchange.receive(&deadline, &mut self.transcript)
             };
             let Some(event) = event else {
-                return self.timed_out(expect, window, states);
+                return self.timed_out(expect, window, states, "nothing that matched");
             };
             let at = self.exchange.elapsed();
             let event = self.transcript.push_event(at, event);
+            let closed = matches!(event, Event::Closed(_));
             for (alternative, state) in expect.alternatives.iter().zip(&mut states) {
                 if let Some(value) = state.observe(event, &self.captures) {
                     return self.matched(alternative, value);
@@ -199,6 +216,15 @@ impl<'e, P: Protocol> Session<'e, P> {
                     reasons.fold(Reason::new("no alternative matched"), Reason::with_nested)
                 };
                 return Flow::End(self.level.unmet(reason));
+            }
+            // Nothing arrives after the transport closes, so an alternative still pending never matches: waiting out the window would only repeat the closure.
+            if closed {
+                return self.timed_out(
+                    expect,
+                    window,
+                    states,
+                    "the transport closing before anything matched",
+                );
             }
         }
     }
@@ -227,6 +253,7 @@ impl<'e, P: Protocol> Session<'e, P> {
         expect: &Expect<P>,
         window: std::time::Duration,
         states: Vec<State<'_, P>>,
+        observed: &'static str,
     ) -> Flow {
         match &expect.otherwise {
             Otherwise::Continue => Flow::Continue(Verdict::Pass),
@@ -234,7 +261,7 @@ impl<'e, P: Protocol> Session<'e, P> {
             Otherwise::Requirement => {
                 let reason = Reason::new(format!("within {}", Seconds(window)))
                     .with_expected(Alternatives(&expect.alternatives))
-                    .with_observed("nothing that matched");
+                    .with_observed(observed);
                 Flow::End(
                     self.level.unmet(
                         states
@@ -258,14 +285,16 @@ pub(crate) fn interpret<P: Protocol>(
     let mut session = Session::new(exchange, metadata.role, features, metadata.level());
     let verdict = match case.body() {
         Body::Steps(steps) => match session.run_steps("step", steps) {
-            Flow::Continue(Verdict::Pass) if metadata.level() == Level::Informational => {
-                Verdict::informational(
-                    "no requirement applies; the behaviour is recorded in the transcript",
-                )
-            }
             Flow::Continue(verdict) | Flow::End(verdict) => verdict,
         },
         Body::Function(function) => function.call(&mut session),
+    };
+    // A case no requirement applies to records behaviour: it passes as informational, however it ends.
+    let verdict = match verdict {
+        Verdict::Pass if metadata.level() == Level::Informational => Verdict::informational(
+            "no requirement applies; the behaviour is recorded in the transcript",
+        ),
+        verdict => verdict,
     };
     (
         verdict.map_reason(|reason| metadata.reason(reason)),

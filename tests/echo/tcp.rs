@@ -18,6 +18,10 @@ pub struct Behaviour {
     pub silent: bool,
     /// Declines upper case, as a server without it does.
     pub declines_upper: bool,
+    /// Holds the connection open without reading or writing.
+    pub stalls: bool,
+    /// Closes its sending direction after its welcome, and holds the connection open without reading.
+    pub half_closes: bool,
 }
 
 /// Serves one connection on loopback, returning the server's address.
@@ -28,6 +32,12 @@ pub fn serve(behaviour: Behaviour) -> SocketAddr {
         let (mut stream, _) = listener.accept().unwrap();
         if behaviour.resets {
             let _ = stream.read(&mut [0]);
+        } else if behaviour.stalls || behaviour.half_closes {
+            let _ = stream.write_all(b"WELCOME\n");
+            if behaviour.half_closes {
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+            thread::sleep(std::time::Duration::from_secs(5));
         } else if behaviour.truncates {
             let _ = stream.write_all(b"partial");
         } else {

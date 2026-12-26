@@ -5,7 +5,7 @@ use super::failure;
 use super::tls::handshake;
 use super::wire_exchange::Transport;
 use crate::Reason;
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls::{ServerConfig, ServerConnection};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +30,6 @@ impl TlsServer {
     ) -> Result<Box<dyn Transport>, Reason> {
         ServerConnection::new(self.configuration)
             .map_err(failure("starting TLS"))
-            .and_then(|connection| handshake(StreamOwned::new(connection, stream), timeout))
+            .and_then(|connection| handshake(connection, stream, timeout))
     }
 }

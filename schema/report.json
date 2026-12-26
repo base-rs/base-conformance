@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/report.json",
+  "title": "base-conformance runner report record, version 1",
+  "description": "One line of a suite runner's JSON Lines report: the first line is the run's record, and each later line is one case's record.",
+  "oneOf": [
+    { "$ref": "#/$defs/run" },
+    { "$ref": "#/$defs/case" }
+  ],
+  "$defs": {
+    "run": {
+      "type": "object",
+      "required": ["record", "version", "suite", "target", "tls", "features", "partial", "cases"],
+      "additionalProperties": false,
+      "properties": {
+        "record": { "const": "run" },
+        "version": { "const": 1 },
+        "suite": { "type": "string", "description": "The suite's name, such as `websocket`." },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["role", "address"],
+              "additionalProperties": false,
+              "properties": {
+                "role": { "const": "server" },
+                "address": { "type": "string", "description": "The address the server under test was reached at." }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["role", "command"],
+              "additionalProperties": false,
+              "properties": {
+                "role": { "const": "client" },
+                "command": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The command started once per case, with the case's URL appended." }
+              }
+            }
+          ]
+        },
+        "tls": { "type": "boolean" },
+        "features": { "type": "array", "items": { "type": "string" }, "description": "The features the implementation declared." },
+        "partial": { "type": "boolean", "description": "Whether only the cases named by `--case` ran, in which case the report is not evidence." },
+        "cases": { "type": "array", "items": { "type": "string" }, "description": "The cases named by `--case`." }
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": ["record", "suite", "identifier", "role", "reference", "origin", "feature", "verdict", "not_applicable", "expected", "unexpected", "duration_seconds", "transcript"],
+      "additionalProperties": false,
+      "properties": {
+        "record": { "const": "case" },
+        "suite": { "type": "string" },
+        "identifier": { "type": "string" },
+        "role": { "$ref": "export.json#/$defs/role" },
+        "reference": { "$ref": "export.json#/$defs/case/properties/reference" },
+        "origin": { "$ref": "export.json#/$defs/origin" },
+        "feature": { "$ref": "export.json#/$defs/case/properties/feature" },
+        "verdict": {
+          "description": "The verdict, or null when the case does not apply to the implementation's declared features.",
+          "oneOf": [{ "type": "null" }, { "$ref": "export.json#/$defs/verdict" }]
+        },
+        "not_applicable": {
+          "description": "Why the case does not apply, when it does not.",
+          "oneOf": [{ "type": "null" }, { "$ref": "export.json#/$defs/reason" }]
+        },
+        "expected": {
+          "description": "The verdict the implementation's expectations list for the case, with its reason, or null when none is listed and the case is expected to pass.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["kind", "reason"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "enum": ["non-strict", "fail"] },
+                "reason": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "unexpected": {
+          "description": "Why the verdict is not the one expected, when it is not.",
+          "oneOf": [{ "type": "null" }, { "$ref": "export.json#/$defs/reason" }]
+        },
+        "duration_seconds": {
+          "description": "How long the case ran, or null when it did not run.",
+          "oneOf": [{ "type": "null" }, { "type": "number", "minimum": 0 }]
+        },
+        "transcript": {
+          "description": "The path of the case's transcript, when transcripts are kept and the case ran.",
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}

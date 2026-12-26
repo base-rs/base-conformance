@@ -117,7 +117,7 @@ impl VerdictKind {
     }
 
     // How bad a verdict is when a case earns several: a later verdict replaces an earlier one only when it is worse.
-    fn severity(self) -> u8 {
+    pub(crate) fn severity(self) -> u8 {
         match self {
             Self::Pass => 0,
             Self::Informational => 1,

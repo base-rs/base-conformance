@@ -26,6 +26,14 @@ pub enum Step<P: Protocol> {
 }
 
 impl<P: Protocol> Step<P> {
+    /// Whether the step sends or observes on the connection, and so needs it open.
+    pub(crate) fn uses_connection(&self) -> bool {
+        matches!(
+            self,
+            Self::Send(_) | Self::CloseSending | Self::Expect(_) | Self::ExpectNothing(_)
+        )
+    }
+
     /// Continue with the case when no alternative has matched by the end of this expectation's duration, rather than ending it with the verdict of its requirement.
     ///
     /// # Panics
@@ -140,9 +148,21 @@ impl<P: Protocol> Transmission<P> {
         self
     }
 
-    /// Splits the encoded bytes at `offsets` into separate writes.
+    /// Splits the encoded bytes at `offsets` into separate writes. Each offset must fall within the encoded bytes, which the wire driver checks as it sends them.
+    ///
+    /// # Panics
+    ///
+    /// When the offsets are not increasing from 1, which is a mistake in the case.
     pub fn split(mut self, offsets: impl IntoIterator<Item = usize>) -> Self {
         self.split = offsets.into_iter().collect();
+        assert!(
+            self.split
+                .iter()
+                .try_fold(0, |start, &offset| (offset > start).then_some(offset))
+                .is_some(),
+            "`split` takes increasing offsets from 1, not {:?}",
+            self.split
+        );
         self
     }
 }

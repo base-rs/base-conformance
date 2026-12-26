@@ -7,7 +7,7 @@ use crate::in_process::{EchoServer, Faults};
 use crate::protocol::{Echo, Feature, Frame, Hello, Pattern};
 use base_conformance::*;
 
-fn run(case: Case<Echo>, features: &[Feature], mut server: EchoServer) -> Outcome<Echo> {
+fn run(case: Case<Echo>, features: &[Feature], mut server: impl Exchange<Echo>) -> Outcome<Echo> {
     CaseRun::new(case, features.to_vec())
         .run(&mut server)
         .into_outcome()
@@ -35,6 +35,56 @@ fn echo(identifier: &'static str) -> Case<Echo> {
         send(Frame::Line("hello")),
         expect(Pattern::Line("hello")),
     ])
+}
+
+#[test]
+fn fails_a_step_that_needs_the_connection_before_connecting() {
+    for step in [
+        send(Frame::Line("a")),
+        close_sending(),
+        expect(Pattern::AnyLine),
+        expect_nothing_for(milliseconds(10)),
+    ] {
+        let outcome = run(
+            must("early").steps([step]),
+            &[],
+            EchoServer::correct().connecting(),
+        );
+        assert!(
+            reason(&outcome).ends_with(
+                "\n    the connection: expected a step that connects first, observed not connected"
+            ) && reason(&outcome).contains("\n  step 1: "),
+            "{}",
+            reason(&outcome)
+        );
+    }
+    // Waiting and asking for a client's report need no connection.
+    let outcome = run(
+        must("connects").steps([
+            wait(milliseconds(1)),
+            open(Hello::default()),
+            send(Frame::Line("a")),
+            expect(Pattern::Line("a")),
+        ]),
+        &[],
+        EchoServer::correct().connecting(),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+}
+
+#[test]
+fn receives_nothing_in_a_function_before_connecting() {
+    let case = must("receives").function("receives before connecting", |session| {
+        match session.receive(milliseconds(10)) {
+            None => Verdict::Pass,
+            Some(_) => Verdict::fail("received before connecting"),
+        }
+    });
+    let mut server = EchoServer::correct().connecting();
+    let outcome = CaseRun::new(case, Vec::new())
+        .run(&mut server)
+        .into_outcome();
+    assert_eq!(outcome.verdict, Verdict::Pass);
 }
 
 #[test]

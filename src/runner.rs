@@ -13,7 +13,7 @@
 //!
 //! Its commands:
 //!
-//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. It writes a JSON Lines report, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
+//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
 //! - `list` prints the suite's cases with their references, steps and accepted alternatives, without running them.
 //! - `export` writes the cases in the language-independent form of [`export`](crate::export).
 //! - `compare UPSTREAM REPORT UPSTREAM_REPORT` reads upstream's report with the suite's reader for it and lists every case on which the two disagree, mapping cases by origin.
@@ -32,18 +32,21 @@ mod upstream_verdict;
 use crate::export::Export;
 use crate::network::{ClientCase, ServerCase, ServerTarget, WireProtocol};
 use crate::{
-    Applicability, Case, CaseRun, Completed, Declaration, Feature, Prepare, Reason, Role, Verdict,
+    Applicability, Case, CaseRun, Completed, Declaration, Feature, Origin, Outcome, Prepare,
+    Protocol, Reason, Role, Transcript, Verdict,
 };
 use configuration::{Configuration, Target};
 use report::CaseResult;
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
+use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 pub use client_output::ClientOutput;
 pub use disagreement::Disagreement;
+pub use report::{SCHEMA, VERSION};
 pub use upstream_verdict::UpstreamVerdict;
 
 #[cfg(feature = "tls")]
@@ -59,11 +62,15 @@ const USAGE: &str = "run, list, export, or compare UPSTREAM REPORT UPSTREAM_REPO
 /// A reader of upstream's report, from its contents.
 pub type UpstreamReader = fn(&str) -> Result<Vec<UpstreamVerdict>, Reason>;
 
+/// A description of what the cases ported from one upstream case accept, comparable with what upstream's report records, such as the close codes of Autobahn's `expectedClose`.
+pub type AcceptsDescription<P> = fn(&[&Case<P>]) -> String;
+
 /// A suite's runner.
 pub struct Runner<P: WireProtocol> {
     cases: fn() -> Vec<Case<P>>,
     client_report: Option<fn(ClientOutput) -> P::Report>,
     upstreams: Vec<(&'static str, UpstreamReader)>,
+    accepts: Vec<(&'static str, AcceptsDescription<P>)>,
     #[cfg(feature = "tls")]
     provider: Option<Arc<CryptoProvider>>,
 }
@@ -80,6 +87,7 @@ where
             cases,
             client_report: None,
             upstreams: Vec::new(),
+            accepts: Vec::new(),
             #[cfg(feature = "tls")]
             provider: None,
         }
@@ -94,6 +102,16 @@ where
     /// Compares with `upstream`'s reports, such as `Autobahn|Testsuite`, as ported cases name it in their origin, read by `reader`.
     pub fn upstream(mut self, upstream: &'static str, reader: UpstreamReader) -> Self {
         self.upstreams.push((upstream, reader));
+        self
+    }
+
+    /// Compares what `upstream`'s cases accept, as its report records it, with what the cases ported from each accept, as `describe` gives it in the same terms, as the comparison with Autobahn does for `expectedClose`.
+    pub fn upstream_accepts(
+        mut self,
+        upstream: &'static str,
+        describe: AcceptsDescription<P>,
+    ) -> Self {
+        self.accepts.push((upstream, describe));
         self
     }
 
@@ -158,8 +176,31 @@ where
             fs::read_to_string(path)
                 .map_err(|error| Reason::new(format!("reading {path}")).with_observed(error))
         };
-        let disagreements =
-            comparison::compare(upstream, &read(report)?, &reader(&read(upstream_report)?)?)?;
+        let cases = (self.cases)();
+        let describe = self
+            .accepts
+            .iter()
+            .find(|(name, _)| name == upstream)
+            .map(|&(_, describe)| {
+                move |identifier: &str| {
+                    let ported: Vec<&Case<P>> = cases
+                        .iter()
+                        .filter(|case| {
+                            matches!(&case.metadata().origin, Origin::Upstream { upstream: name, identifier: ported } if *name == **upstream && ported == identifier)
+                        })
+                        .collect();
+                    describe(&ported)
+                }
+            });
+        let disagreements = comparison::compare(
+            P::NAME,
+            upstream,
+            &read(report)?,
+            &reader(&read(upstream_report)?)?,
+            describe
+                .as_ref()
+                .map(|describe| describe as &dyn Fn(&str) -> String),
+        )?;
         let mut text = format!("{} disagreements with {upstream}\n", disagreements.len());
         for disagreement in &disagreements {
             text.push_str(&format!("{disagreement}\n"));
@@ -189,20 +230,27 @@ where
             .map_or(Ok(Vec::new()), expectations::read)?;
         let declaration = Declaration::new(features, expected);
         let cases = (self.cases)();
+        check_identifiers(&cases)?;
         declaration.check_cases(&cases)?;
-        if let Some(name) = configuration
-            .cases
-            .iter()
-            .find(|&name| !cases.iter().any(|case| case.identifier() == name))
-        {
-            return Err(Reason::new(format!(
-                "`--case {name}` names no case of the suite"
-            )));
-        }
         let role = match &configuration.target {
-            Target::Server(_) => Role::Server,
+            Target::Server { .. } => Role::Server,
             Target::Client(_) => Role::Client,
         };
+        for name in &configuration.cases {
+            match cases.iter().find(|case| case.identifier() == name) {
+                None => {
+                    return Err(Reason::new(format!(
+                        "`--case {name}` names no case of the suite"
+                    )));
+                }
+                Some(case) if case.metadata().role != role => {
+                    return Err(Reason::new(format!("`--case {name}`"))
+                        .with_expected(format!("a {role} case, as the target is a {role}"))
+                        .with_observed(format!("a {} case", case.metadata().role)));
+                }
+                Some(_) => {}
+            }
+        }
         if role == Role::Client && self.client_report.is_none() {
             return Err(Reason::new("a client under test").with_expected(
                 "a suite whose runner reads clients' reports, with `client_report`",
@@ -215,7 +263,16 @@ where
             return Err(Reason::new("TLS").with_expected("a runner built with the `tls` feature"));
         }
         let declared: Vec<&str> = declaration.features().iter().map(Feature::name).collect();
-        let mut report = report::header(P::NAME, configuration, &declared);
+        // Each record is written as its case finishes, so that a run that stops partway keeps what it found.
+        let mut report = fs::File::create(&configuration.report)
+            .map_err(|error| Reason::new("writing the report").with_observed(error))?;
+        let mut write = |text: String| {
+            report
+                .write_all(text.as_bytes())
+                .map_err(|error| Reason::new("writing the report").with_observed(error))
+        };
+        // A failure to write the report is returned once the run ends, and no later record is written.
+        let mut written = write(report::header(P::NAME, configuration, &declared));
         let mut results = Vec::new();
         for case in cases.into_iter().filter(|case| {
             case.metadata().role == role
@@ -232,17 +289,15 @@ where
                 #[cfg(feature = "tls")]
                 &tls,
             )?;
-            report.push_str(&report::record(P::NAME, &result));
+            written = written.and_then(|()| write(report::record(P::NAME, &result)));
             results.push(result);
         }
+        written?;
         let partial = !configuration.cases.is_empty();
-        let junit = configuration
-            .junit
-            .as_ref()
-            .map(|path| (path, report::junit(P::NAME, &results)));
-        fs::write(&configuration.report, report)
-            .and_then(|()| junit.map_or(Ok(()), |(path, junit)| fs::write(path, junit)))
-            .map_err(|error| Reason::new("writing the report").with_observed(error))?;
+        if let Some(path) = &configuration.junit {
+            fs::write(path, report::junit(P::NAME, &results))
+                .map_err(|error| Reason::new("writing the JUnit report").with_observed(error))?;
+        }
         let success = results.iter().all(|result| result.unexpected.is_none());
         Ok((report::summary(P::NAME, &results, partial), success))
     }
@@ -274,14 +329,23 @@ where
             Applicability::Applicable => {
                 let start = Instant::now();
                 let run = CaseRun::new(case, declaration.features().to_vec());
-                let outcome = self
-                    .complete(
+                // A panic in the suite's code fails its case alone; the rest of the run goes on.
+                let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                    self.complete(
                         run,
                         configuration,
                         #[cfg(feature = "tls")]
                         tls,
                     )
-                    .into_outcome();
+                    .into_outcome()
+                }))
+                .unwrap_or_else(|panic| Outcome {
+                    identifier: identifier.clone(),
+                    verdict: Verdict::Fail(result.metadata.reason(
+                        Reason::new("the case panicked").with_observed(panic_message(&*panic)),
+                    )),
+                    transcript: Transcript::new(),
+                });
                 result.duration = Some(start.elapsed());
                 result.unexpected = declaration.grade(&identifier, &outcome.verdict).err();
                 let transcript = outcome.transcript.to_string();
@@ -309,9 +373,10 @@ where
         #[cfg(feature = "tls")] tls: &Tls,
     ) -> Completed<P> {
         match &configuration.target {
-            Target::Server(address) => {
+            Target::Server { addresses, .. } => {
                 #[allow(unused_mut)]
-                let mut target = ServerTarget::new(*address);
+                let mut target = ServerTarget::resolve(&addresses[..])
+                    .expect("the configuration resolved the server to its addresses");
                 #[cfg(feature = "tls")]
                 if let Some(tls) = &tls.client {
                     target = target.tls(tls.clone());
@@ -338,6 +403,40 @@ where
             }
         }
     }
+}
+
+/// Refuses cases whose identifiers could not name a test, nor so a transcript's file.
+fn check_identifiers<P: Protocol>(cases: &[Case<P>]) -> Result<(), Reason> {
+    let mut problems = Reason::new("the suite's case identifiers");
+    for case in cases {
+        let identifier = case.identifier();
+        let mut characters = identifier.chars();
+        let valid = characters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+            && identifier != "_";
+        if !valid {
+            problems.push(
+                Reason::new(format!("`{identifier}`"))
+                    .with_expected("a Rust identifier, as it names the case's test"),
+            );
+        }
+    }
+    if problems.nested().is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// What a panic said, when it said it as text.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic without a message")
 }
 
 /// The process's status for a command's result, printing why it could not run.

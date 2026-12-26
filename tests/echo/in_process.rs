@@ -64,6 +64,14 @@ impl EchoServer {
         }
     }
 
+    /// The server behind a connection the case opens, as a wire exchange has; without one, the exchange is always connected, as an exchange handing frames to a codec is.
+    pub fn connecting(self) -> Connecting {
+        Connecting {
+            server: self,
+            connected: false,
+        }
+    }
+
     /// A correct server, supporting upper case.
     pub fn correct() -> Self {
         Self::new(true, Faults::default())
@@ -192,5 +200,52 @@ impl Exchange<Echo> for EchoServer {
 
     fn report(&mut self, _deadline: &Deadline) -> Option<String> {
         self.report.take()
+    }
+}
+
+/// The in-process server behind a connection the case opens.
+pub struct Connecting {
+    server: EchoServer,
+    connected: bool,
+}
+
+impl Exchange<Echo> for Connecting {
+    fn connect(&mut self, transcript: &mut Transcript<Echo>) -> Result<(), Reason> {
+        self.server.connect(transcript)?;
+        self.connected = true;
+        Ok(())
+    }
+
+    fn connected(&self) -> bool {
+        self.connected
+    }
+
+    fn send(
+        &mut self,
+        transmission: &Transmission<Echo>,
+        captures: &Captures,
+        transcript: &mut Transcript<Echo>,
+    ) -> Result<(), SendError> {
+        self.server.send(transmission, captures, transcript)
+    }
+
+    fn close_sending(&mut self, transcript: &mut Transcript<Echo>) -> Result<(), Reason> {
+        self.server.close_sending(transcript)
+    }
+
+    fn wait(&mut self, duration: Duration) {
+        self.server.wait(duration);
+    }
+
+    fn deadline(&self, duration: Duration) -> Deadline {
+        self.server.deadline(duration)
+    }
+
+    fn receive(
+        &mut self,
+        deadline: &Deadline,
+        transcript: &mut Transcript<Echo>,
+    ) -> Option<Event<Echo>> {
+        self.server.receive(deadline, transcript)
     }
 }

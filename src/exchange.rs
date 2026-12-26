@@ -49,6 +49,11 @@ pub trait Exchange<P: Protocol> {
         None
     }
 
+    /// Whether the transport is open, so that steps which use it can run: an exchange without a transport to open, such as one handing frames to a codec in process, is always connected.
+    fn connected(&self) -> bool {
+        true
+    }
+
     /// The time since the case began, for an exchange that keeps time.
     fn elapsed(&self) -> Option<Duration> {
         None

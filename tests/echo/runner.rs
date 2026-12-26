@@ -39,22 +39,58 @@ fn report(output: ClientOutput) -> String {
     }
 }
 
-/// Upstream's report: a line per case, its identifier and verdict.
+/// Upstream's report: a line per case, its identifier, its verdict, and what it accepts when the line says.
 fn read_upstream(report: &str) -> Result<Vec<UpstreamVerdict>, Reason> {
     report
         .lines()
-        .map(|line| match line.split_once(' ') {
-            Some((identifier, "pass")) => Ok(UpstreamVerdict::new(identifier, VerdictKind::Pass)),
-            Some((identifier, "fail")) => Ok(UpstreamVerdict::new(identifier, VerdictKind::Fail)),
-            _ => Err(Reason::new("upstream's report").with_observed(line)),
+        .map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let (identifier, name, accepts) = (parts.next(), parts.next(), parts.next());
+            let kind = [
+                VerdictKind::Pass,
+                VerdictKind::NonStrict,
+                VerdictKind::Informational,
+                VerdictKind::Unimplemented,
+                VerdictKind::Fail,
+            ]
+            .into_iter()
+            .find(|kind| Some(kind.name()) == name);
+            match (identifier, kind) {
+                (Some(identifier), Some(kind)) => {
+                    let verdict = UpstreamVerdict::new(identifier, kind);
+                    Ok(match accepts {
+                        Some(accepts) => verdict.accepting(accepts),
+                        None => verdict,
+                    })
+                }
+                _ => Err(Reason::new("upstream's report").with_observed(line)),
+            }
         })
         .collect()
+}
+
+/// What the cases ported from one upstream case accept: each expectation, as the listing writes it.
+fn accepts(cases: &[&Case<Echo>]) -> String {
+    let mut expectations = Vec::new();
+    for case in cases {
+        match case.body() {
+            Body::Steps(steps) => expectations.extend(
+                steps
+                    .iter()
+                    .filter(|step| matches!(step, Step::Expect(_)))
+                    .map(ToString::to_string),
+            ),
+            Body::Function(_) => expectations.push("a function".to_owned()),
+        }
+    }
+    expectations.join("; ")
 }
 
 fn runner() -> Runner<Echo> {
     let runner = Runner::new(cases)
         .client_report(report)
-        .upstream("Echo suite", read_upstream);
+        .upstream("Echo suite", read_upstream)
+        .upstream_accepts("Echo suite", accepts);
     #[cfg(feature = "tls")]
     let runner = runner.tls_provider(crate::tls::provider());
     runner
@@ -91,12 +127,51 @@ fn error(arguments: &[&str]) -> String {
     execute(arguments).0.unwrap_err().to_string()
 }
 
+/// The report's records, each checked against the report's schema.
 fn records(path: &str) -> Vec<Json> {
-    std::fs::read_to_string(path)
+    let mut compiler = boon::Compiler::new();
+    let base = "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema";
+    for (name, schema) in [
+        ("report.json", base_conformance::runner::SCHEMA),
+        ("export.json", base_conformance::export::SCHEMA),
+    ] {
+        compiler
+            .add_resource(
+                &format!("{base}/{name}"),
+                serde_json::from_str(schema).unwrap(),
+            )
+            .unwrap();
+    }
+    let mut schemas = boon::Schemas::new();
+    let index = compiler
+        .compile(&format!("{base}/report.json"), &mut schemas)
+        .unwrap();
+    let records: Vec<Json> = std::fs::read_to_string(path)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+        .collect();
+    for record in &records {
+        if let Err(error) = schemas.validate(record, index) {
+            panic!("{record}: {error:#}");
+        }
+    }
+    assert_eq!(records[0]["version"], base_conformance::runner::VERSION);
+    records
+}
+
+#[test]
+fn the_schema_refuses_a_record_of_another_form() {
+    let files = directory("schema");
+    let report = path(&files, "report.jsonl");
+    std::fs::write(&report, "{\"record\": \"run\", \"version\": 2}\n").unwrap();
+    assert!(
+        std::panic::catch_unwind(|| records(&report))
+            .unwrap_err()
+            .downcast_ref::<String>()
+            .unwrap()
+            .contains("version")
+    );
 }
 
 fn record<'a>(records: &'a [Json], case: &str) -> &'a Json {
@@ -129,7 +204,7 @@ fn runs_a_server_and_writes_the_report() {
         &transcripts,
     ]);
     assert_eq!(result, Ok(true), "{summary}");
-    assert!(summary.starts_with("echo: 7 cases\npass: 6, non-strict: 0, informational: 0, unimplemented: 0, fail: 0, not applicable: 1\n0 unexpected\n"), "{summary}");
+    assert!(summary.starts_with("echo: 7 cases\npass: 5, non-strict: 0, informational: 1, unimplemented: 0, fail: 0, not applicable: 1\n0 unexpected\n"), "{summary}");
     let records = records(&report);
     assert_eq!(records.len(), 8);
     let header = &records[0];
@@ -318,7 +393,14 @@ fn refuses_expectations_that_are_not_well_formed() {
     assert!(refusal("invalid.json", Some("{")).contains("invalid.json: observed EOF"));
     assert!(
         refusal("array.json", Some("[]"))
-            .ends_with("array.json: expected an object of expected verdicts by case")
+            .contains("array.json: observed invalid type: sequence, expected an object of expected verdicts by case")
+    );
+    assert_eq!(
+        refusal(
+            "twice.json",
+            Some(r#"{"echoes_a_line": {"failing": "x"}, "echoes_a_line": {"non_strict": "y"}}"#)
+        ),
+        "`echoes_a_line` is listed more than once"
     );
     let expected = "expected {\"non_strict\": \"reason\"} or {\"failing\": \"reason\"}";
     assert_eq!(
@@ -357,7 +439,7 @@ fn refuses_arguments_it_does_not_accept() {
     assert_eq!(error(&["frobnicate"]), usage);
     assert_eq!(
         error(&["run"]),
-        "the target: expected either `--server ADDRESS`, a server under test, or `-- COMMAND...`, a client under test"
+        "the target: expected either `--server HOST:PORT`, a server under test, or `-- COMMAND...`, a client under test"
     );
     assert_eq!(
         error(&["run", "--server", "127.0.0.1:1", "--", "client"]),
@@ -367,7 +449,7 @@ fn refuses_arguments_it_does_not_accept() {
     assert_eq!(error(&["run", "--server"]), "`--server` needs a value");
     assert!(error(&["run", "--server", "nowhere"]).starts_with("`--server nowhere`: observed "));
     assert!(error(&["run", "banana"]).starts_with(
-        "unexpected argument `banana`: expected run (--server ADDRESS | -- COMMAND...)"
+        "unexpected argument `banana`: expected run (--server HOST:PORT | -- COMMAND...)"
     ));
     assert!(
         error(&["run", "--bogus", "x"]).starts_with("unknown option `--bogus`: expected run (")
@@ -384,6 +466,31 @@ fn refuses_arguments_it_does_not_accept() {
         error(&["run", "--case", "nothing", "--", "client"]),
         "`--case nothing` names no case of the suite"
     );
+    assert_eq!(
+        error(&["run", "--case", "echoes_a_line", "--", "client"]),
+        "`--case echoes_a_line`: expected a client case, as the target is a client, observed a server case"
+    );
+    assert_eq!(
+        error(&[
+            "run",
+            "--feature",
+            "upper",
+            "--feature=upper",
+            "--",
+            "client"
+        ]),
+        "`--feature` is given more than once: observed upper"
+    );
+    assert_eq!(
+        error(&["run", "--report", "a", "--report", "b", "--", "client"]),
+        "`--report` is given more than once: observed b"
+    );
+    assert_eq!(
+        error(&["run", "--server=127.0.0.1:1", "--server", "127.0.0.1:2"]),
+        "`--server` is given more than once: observed 127.0.0.1:2"
+    );
+    #[cfg(not(feature = "tls"))]
+    assert!(!error(&["run", "banana"]).contains("--tls"));
     let without_clients = Runner::new(cases);
     assert_eq!(
         execute_with(&without_clients, &["run", "--", "client"])
@@ -408,6 +515,33 @@ fn fails_when_it_cannot_write() {
             "echoes_a_line",
             "--report",
             &missing
+        ])
+        .starts_with("writing the report: observed ")
+    );
+    assert!(
+        error(&[
+            "run",
+            "--server",
+            &address,
+            "--case",
+            "echoes_a_line",
+            "--report",
+            &path(&files, "report.jsonl"),
+            "--junit",
+            &missing
+        ])
+        .starts_with("writing the JUnit report: observed ")
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        error(&[
+            "run",
+            "--server",
+            &address,
+            "--case",
+            "echoes_a_line",
+            "--report",
+            "/dev/full"
         ])
         .starts_with("writing the report: observed ")
     );
@@ -472,9 +606,36 @@ fn runs_a_client_once_per_case_with_the_case_url() {
 }
 
 #[test]
+fn starts_the_client_only_for_the_cases_that_apply_with_their_urls() {
+    let files = directory("client-urls");
+    let report = path(&files, "report.jsonl");
+    let started = path(&files, "started.txt");
+    let client = format!("printf '%s\\n' \"$1\" >> {started}; {CLIENT}");
+    let (result, summary) = execute(&[
+        "run", "--report", &report, "--", "bash", "-c", &client, "bash",
+    ]);
+    assert_eq!(result, Ok(true), "{summary}");
+    // The case of the undeclared feature does not start the client.
+    let urls = std::fs::read_to_string(&started).unwrap();
+    let (scheme, rest) = urls.trim().split_once("://").unwrap();
+    let (address, case) = rest.split_once('/').unwrap();
+    assert_eq!(urls.lines().count(), 1, "{urls}");
+    assert_eq!((scheme, case), ("echo", "pings"));
+    assert!(
+        address
+            .parse::<std::net::SocketAddr>()
+            .unwrap()
+            .ip()
+            .is_loopback()
+    );
+}
+
+#[test]
 fn stops_a_client_that_does_not_exit() {
     let files = directory("stopped");
     let report = path(&files, "report.jsonl");
+    let start = std::time::Instant::now();
+    // The shell waits for a child of its own, which holds its standard output: the limit stops both.
     let (result, _) = execute(&[
         "run",
         "--report",
@@ -484,8 +645,9 @@ fn stops_a_client_that_does_not_exit() {
         "--",
         "bash",
         "-c",
-        "exec sleep 5",
+        "sleep 5; true",
     ]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(4));
     assert_eq!(result, Ok(false));
     let pings = &records(&report)[1];
     assert!(
@@ -496,6 +658,57 @@ fn stops_a_client_that_does_not_exit() {
     );
     let missing = execute(&["run", "--report", &report, "--", "/nonexistent/client"]);
     assert_eq!(missing.0, Ok(false));
+    // A client that closes its standard output but goes on running has not finished either.
+    let start = std::time::Instant::now();
+    let (result, _) = execute(&[
+        "run",
+        "--report",
+        &report,
+        "--client-time-limit",
+        "0.2",
+        "--",
+        "bash",
+        "-c",
+        "exec >&-; sleep 5",
+    ]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    assert_eq!(result, Ok(false));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stops_what_a_client_leaves_running() {
+    let files = directory("left-running");
+    let report = path(&files, "report.jsonl");
+    let pid = path(&files, "pid");
+    // The client exits at once, leaving a process of its own behind, which holds its standard output open.
+    let client = format!("sleep 30 & echo $! > {pid}");
+    let start = std::time::Instant::now();
+    let (result, _) = execute(&[
+        "run",
+        "--report",
+        &report,
+        "--client-time-limit",
+        "0.2",
+        "--",
+        "bash",
+        "-c",
+        &client,
+    ]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(result, Ok(false));
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    let status = format!("/proc/{}/stat", pid.trim());
+    // Stopped, the process is gone once its new parent has waited for it.
+    let gone = (0..200).any(|_| {
+        let state = std::fs::read_to_string(&status).unwrap_or_default();
+        let stopped = state.is_empty() || state.contains(") Z ");
+        if !stopped {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        stopped
+    });
+    assert!(gone, "{pid} is still running");
 }
 
 #[test]
@@ -574,7 +787,7 @@ fn compares_with_upstream_by_origin() {
         std::fs::write(&path, contents).unwrap();
         path
     };
-    let agreeing = upstream("agreeing.txt", "4.1 pass\n9.1 pass\n");
+    let agreeing = upstream("agreeing.txt", "4.1 pass\n9.1 informational\n");
     assert_eq!(
         execute(&["compare", "Echo suite", &report, &agreeing]),
         (Ok(true), "0 disagreements with Echo suite\n".to_owned())
@@ -582,7 +795,7 @@ fn compares_with_upstream_by_origin() {
     let disagreeing = upstream("disagreeing.txt", "4.1 fail\n9.9 pass\n");
     assert_eq!(
         execute(&["compare", "Echo suite", &report, &disagreeing]),
-        (Ok(false), "3 disagreements with Echo suite\n4.1: pass here, fail upstream\n9.9: no verdict here, pass upstream\n9.1: pass here, no verdict upstream\n".to_owned())
+        (Ok(false), "3 disagreements with Echo suite\n4.1: pass here, fail upstream\n9.9: no verdict here, pass upstream\n9.1: informational here, no verdict upstream\n".to_owned())
     );
     let partial = path(&files, "partial.jsonl");
     assert_eq!(
@@ -601,7 +814,7 @@ fn compares_with_upstream_by_origin() {
     let missing = upstream("missing.txt", "");
     assert_eq!(
         execute(&["compare", "Echo suite", &report, &missing]).1,
-        "2 disagreements with Echo suite\n4.1: pass here, no verdict upstream\n9.1: pass here, no verdict upstream\n"
+        "2 disagreements with Echo suite\n4.1: pass here, no verdict upstream\n9.1: informational here, no verdict upstream\n"
     );
     assert_eq!(
         error(&["compare", "Echo suite", &partial, &missing]),
@@ -633,18 +846,22 @@ fn compares_with_upstream_by_origin() {
         ]),
         "upstream's report: observed 4.1"
     );
-    let garbled = upstream("garbled.jsonl", "{\n");
+    let header = r#"{"record": "run", "version": 1, "suite": "echo", "partial": false}"#;
+    let garbled = upstream("garbled.jsonl", &format!("{header}\n{{\n"));
     assert!(
         error(&["compare", "Echo suite", &garbled, &missing])
-            .starts_with("report line 1: observed ")
+            .starts_with("report line 2: observed ")
     );
     let unreported = upstream(
         "unreported.jsonl",
-        r#"{"record": "case", "origin": {"kind": "upstream", "upstream": "Echo suite", "identifier": "4.1"}, "verdict": null}"#,
+        &format!(
+            "{header}\n{}",
+            r#"{"record": "case", "origin": {"kind": "upstream", "upstream": "Echo suite", "identifier": "4.1"}, "verdict": null}"#
+        ),
     );
     assert_eq!(
         execute(&["compare", "Echo suite", &unreported, &agreeing]).1,
-        "2 disagreements with Echo suite\n4.1: no verdict here, pass upstream\n9.1: no verdict here, pass upstream\n"
+        "2 disagreements with Echo suite\n4.1: no verdict here, pass upstream\n9.1: no verdict here, informational upstream\n"
     );
     assert!(
         error(&[
@@ -657,11 +874,200 @@ fn compares_with_upstream_by_origin() {
     );
     let unknown = upstream(
         "unknown.jsonl",
-        r#"{"record": "case", "origin": {"kind": "upstream", "upstream": "Echo suite", "identifier": "4.1"}, "verdict": {"kind": "great"}}"#,
+        &format!(
+            "{header}\n{}",
+            r#"{"record": "case", "origin": {"kind": "upstream", "upstream": "Echo suite", "identifier": "4.1"}, "verdict": {"kind": "great"}}"#
+        ),
     );
     assert_eq!(
         error(&["compare", "Echo suite", &unknown, &missing]),
-        "report line 1: expected a verdict, observed great"
+        "report line 2: expected a verdict, observed great"
+    );
+    let expected = "the report's header: expected a `run` record of the suite `echo`, version 1";
+    assert_eq!(
+        error(&[
+            "compare",
+            "Echo suite",
+            &upstream("empty.jsonl", ""),
+            &missing
+        ]),
+        format!("{expected}, observed an empty report")
+    );
+    for (name, header) in [
+        ("headless.jsonl", r#"{"record": "case"}"#),
+        (
+            "other.jsonl",
+            r#"{"record": "run", "version": 1, "suite": "Other"}"#,
+        ),
+        (
+            "later.jsonl",
+            r#"{"record": "run", "version": 2, "suite": "echo"}"#,
+        ),
+    ] {
+        assert!(
+            error(&["compare", "Echo suite", &upstream(name, header), &missing])
+                .starts_with(&format!("{expected}, observed {{")),
+            "{name}"
+        );
+    }
+}
+
+/// A case ported from upstream's 4.1 as one of three, as a split port is, which fails against the echo server.
+fn split_port() -> Case<Echo> {
+    Case::server("closes_on_quit_with_a_farewell")
+        .reference(Section::new("Echo", "4"), Level::Must, "x")
+        .origin(Origin::upstream("Echo suite", "4.1"))
+        .steps([
+            open(Hello::default()),
+            send(Frame::Line("QUIT")),
+            expect(Pattern::Line("BYE")),
+        ])
+}
+
+/// Another of the three, which passes.
+fn split_port_after_a_line() -> Case<Echo> {
+    Case::server("closes_on_quit_after_a_line")
+        .reference(Section::new("Echo", "4"), Level::Must, "x")
+        .origin(Origin::upstream("Echo suite", "4.1"))
+        .steps([
+            open(Hello::default()),
+            send(Frame::Line("a")),
+            expect(Pattern::Line("a")),
+            send(Frame::Line("QUIT")),
+            expect_closed(),
+        ])
+}
+
+fn ported_cases() -> Vec<Case<Echo>> {
+    vec![
+        crate::suite::cases::closes_on_quit(),
+        split_port(),
+        split_port_after_a_line(),
+        crate::export::fallback(),
+    ]
+}
+
+#[test]
+fn compares_every_case_ported_from_an_upstream_case() {
+    let files = directory("compare-ported");
+    let report = path(&files, "report.jsonl");
+    let ported = Runner::new(ported_cases)
+        .upstream("Echo suite", read_upstream)
+        .upstream_accepts("Echo suite", accepts);
+    let address = tcp::serve_each(Behaviour::default()).to_string();
+    // Without upper declared, the case ported from 9.1 is unimplemented.
+    assert_eq!(
+        execute_with(&ported, &["run", "--server", &address, "--report", &report]).0,
+        Ok(false)
+    );
+    let compare = |name: &str, contents: &str| {
+        let upstream = path(&files, name);
+        std::fs::write(&upstream, contents).unwrap();
+        execute_with(&ported, &["compare", "Echo suite", &report, &upstream])
+    };
+    let three = accepts(&[
+        &crate::suite::cases::closes_on_quit(),
+        &split_port(),
+        &split_port_after_a_line(),
+    ]);
+    // The verdict of an upstream case ported as several is the worst of theirs.
+    assert_eq!(
+        compare("passing.txt", "4.1 pass\n9.1 unimplemented\n"),
+        (
+            Ok(false),
+            "1 disagreements with Echo suite\n4.1: fail here, pass upstream\n".to_owned()
+        )
+    );
+    assert_eq!(
+        compare(
+            "agreeing.txt",
+            &format!("4.1 fail {three}\n9.1 unimplemented a function\n")
+        ),
+        (Ok(true), "0 disagreements with Echo suite\n".to_owned())
+    );
+    // What upstream's case accepts differs from what the ported cases accept, as when Autobahn's accepted close codes change.
+    assert_eq!(
+        compare(
+            "accepting.txt",
+            "4.1 fail expect the line \"BYE\"\n9.1 pass\n"
+        ),
+        (
+            Ok(false),
+            format!(
+                "2 disagreements with Echo suite\n4.1: accepts {three} here, expect the line \"BYE\" upstream\n9.1: unimplemented here, pass upstream\n"
+            )
+        )
+    );
+    assert_eq!(
+        compare("both.txt", "4.1 pass other\n9.1 unimplemented\n"),
+        (
+            Ok(false),
+            format!(
+                "1 disagreements with Echo suite\n4.1: fail here, pass upstream; accepts {three} here, other upstream\n"
+            )
+        )
+    );
+}
+
+#[test]
+fn refuses_identifiers_that_cannot_name_a_test() {
+    let unnamed = Runner::new(|| {
+        vec![
+            Case::server("dir/slash"),
+            Case::server("_"),
+            Case::server("1st"),
+        ]
+    });
+    assert_eq!(
+        execute_with(&unnamed, &["run", "--server", "127.0.0.1:1"])
+            .0
+            .unwrap_err()
+            .to_string(),
+        "the suite's case identifiers\n  `dir/slash`: expected a Rust identifier, as it names the case's test\n  `_`: expected a Rust identifier, as it names the case's test\n  `1st`: expected a Rust identifier, as it names the case's test"
+    );
+}
+
+/// A fallback case whose function panics, as a mistake in a suite's code would.
+fn panics() -> Case<Echo> {
+    Case::server("panics")
+        .reference(Section::new("Echo", "2"), Level::Must, "x")
+        .function("panics", |_| panic!("the suite's mistake"))
+}
+
+#[test]
+fn fails_a_case_that_panics_and_runs_the_rest() {
+    let files = directory("panics");
+    let report = path(&files, "report.jsonl");
+    let panicking = Runner::new(|| vec![panics(), crate::suite::cases::echoes_a_line()]);
+    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let (result, summary) = execute_with(
+        &panicking,
+        &["run", "--server", &address, "--report", &report],
+    );
+    assert_eq!(result, Ok(false), "{summary}");
+    let records = records(&report);
+    assert_eq!(
+        record(&records, "panics")["verdict"]["reason"]["nested"][0],
+        serde_json::json!({"subject": "the case panicked", "expected": null, "observed": "the suite's mistake", "upstream_grade": null, "nested": []})
+    );
+    assert_eq!(record(&records, "echoes_a_line")["verdict"]["kind"], "pass");
+    let formatted = Runner::new(|| {
+        vec![Case::server("panics").function("panics", |_| {
+            std::panic::panic_any(format!("{} formatted", "a"))
+        })]
+    });
+    let (_, summary) = execute_with(
+        &formatted,
+        &["run", "--server", &address, "--report", &report],
+    );
+    assert!(summary.contains("observed a formatted"), "{summary}");
+    let silent = Runner::new(|| {
+        vec![Case::server("panics").function("panics", |_| std::panic::panic_any(1))]
+    });
+    let (_, summary) = execute_with(&silent, &["run", "--server", &address, "--report", &report]);
+    assert!(
+        summary.contains("observed a panic without a message"),
+        "{summary}"
     );
 }
 
@@ -692,7 +1098,7 @@ mod tls {
 
     #[test]
     fn runs_a_server_over_tls() {
-        let (_, certificate, report) = files("tls-server");
+        let (files, certificate, report) = files("tls-server");
         let address = serve_each().to_string();
         let (result, summary) = execute(&[
             "run",
@@ -712,11 +1118,39 @@ mod tls {
         ]);
         assert_eq!(result, Ok(true), "{summary}");
         assert_eq!(records(&report)[0]["tls"], true);
+        // Named by its host, the server is checked against that name, as h2spec checks it.
+        let port = address.rsplit_once(':').unwrap().1;
+        let named = format!("localhost:{port}");
+        let (result, summary) = execute(&[
+            "run",
+            "--server",
+            &named,
+            "--tls",
+            "--trust-root",
+            &certificate,
+            "--case",
+            "echoes_a_line",
+            "--report",
+            &report,
+        ]);
+        assert_eq!(result, Ok(true), "{summary}");
+        assert_eq!(records(&report)[0]["target"]["address"], named);
+        let other = path(&files, "other.pem");
+        std::fs::write(
+            &other,
+            rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+                .unwrap()
+                .cert
+                .pem(),
+        )
+        .unwrap();
         let untrusted = execute(&[
             "run",
             "--server",
             &address,
             "--tls",
+            "--trust-root",
+            &other,
             "--server-name",
             "localhost",
             "--case",
@@ -725,6 +1159,8 @@ mod tls {
             &report,
         ]);
         assert_eq!(untrusted.0, Ok(false));
+        let reason = records(&report)[1]["verdict"]["reason"].to_string();
+        assert!(reason.contains("the TLS handshake"), "{reason}");
     }
 
     #[test]
@@ -749,7 +1185,32 @@ mod tls {
         assert_eq!(result, Ok(false));
         let reason = record(&records(&report), "pings")["verdict"]["reason"].to_string();
         assert!(reason.contains("TLS"), "{reason}");
+        // A client that speaks TLS, trusting the runner's certificate, passes.
+        let (result, summary) = execute(&[
+            "run",
+            "--tls",
+            "--certificate",
+            &certificate,
+            "--key",
+            &key,
+            "--report",
+            &report,
+            "--",
+            "python3",
+            "-I",
+            "-c",
+            TLS_CLIENT,
+            &certificate,
+        ]);
+        assert_eq!(result, Ok(true), "{summary}");
+        assert_eq!(
+            record(&records(&report), "pings")["verdict"]["kind"],
+            "pass"
+        );
     }
+
+    /// A client under test over TLS: a Python script greeting the peer at the URL it is given last, with the TLS scheme, trusting the certificate it is given first, pinging the peer, and writing the reply.
+    const TLS_CLIENT: &str = "import socket, ssl, sys, urllib.parse\nurl = urllib.parse.urlsplit(sys.argv[-1])\nassert url.scheme == 'echos', url\ncontext = ssl.create_default_context(cafile=sys.argv[1])\nconnection = context.wrap_socket(socket.create_connection((url.hostname, url.port)), server_hostname='localhost')\nconnection.sendall(b'HELLO\\nping\\n')\nlines = connection.makefile('rb')\nlines.readline()\nprint(lines.readline().decode().strip())\n";
 
     #[test]
     fn refuses_tls_it_cannot_set_up() {
@@ -788,12 +1249,22 @@ mod tls {
                 .concat(),
             )
         };
+        let empty = path(&files, "empty.pem");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(
+            server(&[]),
+            "TLS for a server under test: expected `--trust-root FILE`, the certificates to trust"
+        );
         assert!(
             server(&["--trust-root", &missing])
                 .starts_with(&format!("the certificates in {missing}: observed "))
         );
+        assert_eq!(
+            server(&["--trust-root", &empty]),
+            format!("the certificates in {empty}: expected a certificate to trust, observed none")
+        );
         assert!(
-            server(&["--server-name", "not a name"])
+            server(&["--trust-root", &certificate, "--server-name", "not a name"])
                 .starts_with("the server name `not a name`: observed ")
         );
         assert_eq!(
@@ -849,6 +1320,8 @@ mod tls {
                 "--server",
                 "127.0.0.1:1",
                 "--tls",
+                "--trust-root",
+                &certificate,
                 "--report",
                 &report
             ])

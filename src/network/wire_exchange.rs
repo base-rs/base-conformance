@@ -22,9 +22,12 @@ const READ_SIZE: usize = 64 * 1024;
 /// How long the peer sleeps between attempts to accept the client under test.
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
 
+/// How long the peer waits, while writing, for the implementation to send something when the socket takes nothing more, before it tries the write again.
+const TURN: Duration = Duration::from_millis(1);
+
 /// The exchange over a socket: the test peer's side of one connection, with the suite's codec and real time.
 ///
-/// What the peer sends is encoded by the suite's codec and written with `TCP_NODELAY` set, each piece of a split transmission in its own write. What it reads is decoded as it arrives. Reads wait no later than each expectation's deadline, and writes give up once the protocol's timeout passes without progress.
+/// What the peer sends is encoded by the suite's codec and written with `TCP_NODELAY` set, each piece of a split transmission in its own write. What it reads is decoded as it arrives. Reads wait no later than each expectation's deadline. Whenever the socket takes nothing more of a write, the peer reads what the implementation has sent, so that an implementation which writes before it reads, as an echo does, never stalls the peer's write; a write gives up once the protocol's timeout passes without the socket taking anything.
 pub(super) struct WireExchange<P: WireProtocol> {
     connector: Option<Connector>,
     stream: Option<Box<dyn Transport>>,
@@ -86,10 +89,17 @@ impl<P: WireProtocol> WireExchange<P> {
     fn open(connector: Connector) -> Result<Box<dyn Transport>, Reason> {
         match connector {
             Connector::Connect(target) => {
-                let address = target.address();
-                let stream = TcpStream::connect_timeout(&address, P::TIMEOUT)
+                let addresses = target.addresses();
+                let connected = addresses[1..].iter().fold(
+                    TcpStream::connect_timeout(&addresses[0], P::TIMEOUT),
+                    |connected, address| {
+                        connected.or_else(|_| TcpStream::connect_timeout(address, P::TIMEOUT))
+                    },
+                );
+                let names: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+                let stream = connected
                     .and_then(|stream| configure(stream, P::TIMEOUT))
-                    .map_err(failure(format!("connecting to {address}")))?;
+                    .map_err(failure(format!("connecting to {}", names.join(" or "))))?;
                 #[cfg(feature = "tls")]
                 if let Some(tls) = target.tls {
                     return tls.connect(stream, P::TIMEOUT);
@@ -112,13 +122,17 @@ impl<P: WireProtocol> WireExchange<P> {
         }
     }
 
-    /// Reads once from `stream`, waiting no later than `deadline`: whether the deadline has passed.
-    fn read(&mut self, deadline: Instant, transcript: &mut Transcript<P>) -> bool {
-        let Some(remaining) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
-        else {
-            return true;
+    /// Reads once from `stream`, waiting no later than `deadline`, or without waiting when there is none.
+    fn read(&mut self, deadline: Option<Instant>, transcript: &mut Transcript<P>) -> Arrival {
+        let remaining = match deadline {
+            None => None,
+            Some(deadline) => match deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+            {
+                None => return Arrival::Late,
+                remaining => remaining,
+            },
         };
         let stream = self.stream.as_mut().expect("reads follow a connection");
         self.buffer.drain(..self.consumed);
@@ -126,10 +140,13 @@ impl<P: WireProtocol> WireExchange<P> {
         let length = self.buffer.len();
         self.buffer.resize(length + READ_SIZE, 0);
         let buffer = &mut self.buffer[length..];
-        let result = stream
-            .tcp()
-            .set_read_timeout(Some(remaining))
-            .and_then(|()| stream.read(buffer));
+        let result = match remaining {
+            Some(remaining) => stream
+                .tcp()
+                .set_read_timeout(Some(remaining))
+                .and_then(|()| stream.read(buffer)),
+            None => unblocked(&mut **stream, |stream| stream.read(buffer)),
+        };
         self.buffer
             .truncate(length + *result.as_ref().unwrap_or(&0));
         let at = Some(self.start.elapsed());
@@ -137,17 +154,118 @@ impl<P: WireProtocol> WireExchange<P> {
             Ok(0) => self.closed = Some(Closure::Finished),
             Ok(_) => transcript.push(at, Record::Received(self.buffer[length..].to_vec())),
             Err(error) => match error.kind() {
-                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted => {}
+                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted => {
+                    return Arrival::Nothing;
+                }
                 // rustls reports a transport that closed without TLS's close_notify as an unexpected end of the stream, which the case's expectations judge.
-                ErrorKind::UnexpectedEof => self.closed = Some(Closure::Finished),
+                ErrorKind::UnexpectedEof => {
+                    transcript.push(
+                        at,
+                        Record::Note("the transport closed without TLS's close_notify".into()),
+                    );
+                    self.closed = Some(Closure::Finished);
+                }
                 _ => {
                     transcript.push(at, Record::Note(format!("reading: {error}").into()));
                     self.closed = Some(Closure::Reset);
                 }
             },
         }
-        false
+        Arrival::Something
     }
+
+    /// Writes `bytes`, then what the transport still holds of them, recording what goes out as it goes. The peer writes without waiting on the socket: whenever it takes nothing, the peer reads what the implementation has sent, unless it has closed its side, since it may be waiting for the peer to read before it reads again, and when nothing has arrived either, waits a turn for something to.
+    fn write(&mut self, bytes: &[u8], transcript: &mut Transcript<P>) -> Result<(), Reason> {
+        let (mut written, mut recorded) = (0, 0);
+        let mut progress = Instant::now();
+        let result = loop {
+            let stream = self.stream.as_mut().expect("writes follow a connection");
+            let attempt = unblocked(&mut **stream, |stream| {
+                if written < bytes.len() {
+                    stream.write(&bytes[written..]).map(|size| {
+                        written += size;
+                        false
+                    })
+                } else {
+                    stream.flush()
+                }
+            });
+            match attempt {
+                Ok(true) => break Ok(()),
+                Ok(false) => progress = Instant::now(),
+                Err(error) if blocked(&error) => {
+                    if progress.elapsed() >= P::TIMEOUT {
+                        break Err(Reason::new("writing")
+                            .with_expected(format!(
+                                "the implementation to read within {} ms",
+                                P::TIMEOUT.as_millis()
+                            ))
+                            .with_observed(format!("{} of {} bytes taken", written, bytes.len())));
+                    }
+                    if written > recorded {
+                        transcript.push(
+                            Some(self.start.elapsed()),
+                            Record::Sent(bytes[recorded..written].to_vec()),
+                        );
+                        recorded = written;
+                    }
+                    let mut arrived = false;
+                    while self.closed.is_none() && self.read(None, transcript) == Arrival::Something
+                    {
+                        arrived = true;
+                    }
+                    if self.closed.is_some() {
+                        std::thread::sleep(TURN);
+                    } else if !arrived {
+                        self.read(Some(Instant::now() + TURN), transcript);
+                    }
+                }
+                Err(error) => {
+                    break Err(
+                        Reason::new(format!("writing {} bytes", bytes.len() - written))
+                            .with_observed(error),
+                    );
+                }
+            }
+        };
+        if written > recorded {
+            transcript.push(
+                Some(self.start.elapsed()),
+                Record::Sent(bytes[recorded..written].to_vec()),
+            );
+        }
+        result
+    }
+}
+
+/// What one read found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrival {
+    /// The deadline had passed before the read.
+    Late,
+    /// Nothing arrived in time.
+    Nothing,
+    /// Bytes arrived, or the stream ended.
+    Something,
+}
+
+/// Runs `operation` on `stream` with its socket set not to wait, so that it takes or gives only what it can at once.
+fn unblocked<T>(
+    stream: &mut dyn Transport,
+    operation: impl FnOnce(&mut dyn Transport) -> io::Result<T>,
+) -> io::Result<T> {
+    stream.tcp().set_nonblocking(true).and_then(|()| {
+        let result = operation(&mut *stream);
+        stream.tcp().set_nonblocking(false).and(result)
+    })
+}
+
+/// Whether a write or read took nothing only for want of time.
+pub(super) fn blocked(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
 }
 
 impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
@@ -177,35 +295,26 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
             }
         }
         let pieces = pieces(bytes.len(), &transmission.split).map_err(SendError::Encoding)?;
-        let stream = self.stream.as_mut().ok_or_else(|| {
-            SendError::Transport(Reason::new("writing").with_observed("not connected"))
-        })?;
         for (start, end) in pieces {
-            stream
-                .write_all(&bytes[start..end])
-                .and_then(|()| stream.flush())
-                .map_err(|error| {
-                    SendError::Transport(
-                        Reason::new(format!("writing {} bytes", end - start)).with_observed(error),
-                    )
-                })?;
-            transcript.push(
-                Some(self.start.elapsed()),
-                Record::Sent(bytes[start..end].to_vec()),
-            );
+            self.write(&bytes[start..end], transcript)
+                .map_err(SendError::Transport)?;
         }
         Ok(())
     }
 
-    fn close_sending(&mut self, _transcript: &mut Transcript<P>) -> Result<(), Reason> {
-        let stream = self.stream.as_mut().ok_or_else(|| {
-            Reason::new("closing the sending direction").with_observed("not connected")
-        })?;
-        stream.close_notify();
-        stream
-            .tcp()
-            .shutdown(Shutdown::Write)
-            .map_err(failure("closing the sending direction"))
+    fn close_sending(&mut self, transcript: &mut Transcript<P>) -> Result<(), Reason> {
+        self.stream
+            .as_mut()
+            .expect("the interpreter closes only once connected")
+            .close_notify();
+        self.write(&[], transcript).and_then(|()| {
+            self.stream
+                .as_ref()
+                .expect("the stream stays")
+                .tcp()
+                .shutdown(Shutdown::Write)
+                .map_err(failure("closing the sending direction"))
+        })
     }
 
     fn wait(&mut self, duration: Duration) {
@@ -220,7 +329,6 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
         let deadline = deadline
             .instant()
             .expect("the wire driver's deadlines have an instant");
-        self.stream.as_ref()?;
         loop {
             let pending = &self.buffer[self.consumed..];
             if !pending.is_empty() {
@@ -238,7 +346,7 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
             if let Some(closure) = self.closed {
                 return Some(Event::Closed(closure));
             }
-            if self.read(deadline, transcript) {
+            if self.read(Some(deadline), transcript) == Arrival::Late {
                 return None;
             }
         }
@@ -254,6 +362,10 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
             .ok()
     }
 
+    fn connected(&self) -> bool {
+        self.stream.is_some()
+    }
+
     fn elapsed(&self) -> Option<Duration> {
         Some(self.start.elapsed())
     }
@@ -264,11 +376,9 @@ fn pieces(size: usize, offsets: &[usize]) -> Result<Vec<(usize, usize)>, Reason>
     let mut pieces = Vec::with_capacity(offsets.len() + 1);
     let mut start = 0;
     for &offset in offsets {
-        if offset <= start || offset >= size {
+        if offset >= size {
             return Err(Reason::new("split")
-                .with_expected(format!(
-                    "increasing offsets within the {size} bytes encoded"
-                ))
+                .with_expected(format!("offsets within the {size} bytes encoded"))
                 .with_observed(format!("{offsets:?}")));
         }
         pieces.push((start, offset));
@@ -284,15 +394,21 @@ fn accept(
     client_finished: &AtomicBool,
     timeout: Duration,
 ) -> Result<TcpStream, Reason> {
+    let deadline = Instant::now() + timeout;
     loop {
         // Read before accepting, so that a client which connected and then finished is still accepted.
         let finished = client_finished.load(Ordering::Acquire);
         match listener.accept() {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if finished {
+                if finished || Instant::now() >= deadline {
+                    let observed = if finished {
+                        "the client finished without connecting".to_owned()
+                    } else {
+                        format!("no connection within {} ms", timeout.as_millis())
+                    };
                     return Err(Reason::new("accepting")
                         .with_expected("a connection from the client under test")
-                        .with_observed("the client finished without connecting"));
+                        .with_observed(observed));
                 }
                 std::thread::sleep(ACCEPT_INTERVAL);
             }
@@ -317,17 +433,38 @@ fn configure(stream: TcpStream, timeout: Duration) -> io::Result<TcpStream> {
         .map(|()| stream)
 }
 
-/// A connection's byte stream: a socket, or TLS over one.
-pub(super) trait Transport: Read + Write + Send {
+/// A connection's byte stream: a socket, or TLS over one. Writes and reads wait no longer than the socket's timeouts.
+pub(super) trait Transport: Send {
     /// The socket beneath, for timeouts and shutdown.
     fn tcp(&self) -> &TcpStream;
 
-    /// Sends TLS's close_notify before the sending direction closes.
+    /// Writes some of `bytes`: how many the transport took, which may be none while it writes what it holds of earlier writes, or an error that [`blocked`] accepts when nothing moved in time.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize>;
+
+    /// Writes what the transport holds of earlier writes, as far as the socket takes it: whether nothing is left.
+    fn flush(&mut self) -> io::Result<bool>;
+
+    /// Reads what the implementation sent: none at the end of the stream.
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize>;
+
+    /// Queues TLS's close_notify, which the next flush writes, before the sending direction closes.
     fn close_notify(&mut self) {}
 }
 
 impl Transport for TcpStream {
     fn tcp(&self) -> &TcpStream {
         self
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Write::write(self, bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        Read::read(self, buffer)
     }
 }
