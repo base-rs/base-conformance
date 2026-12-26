@@ -31,7 +31,7 @@ fn path(character: char) -> bool {
     plain(character) || ":@/?".contains(character)
 }
 
-/// `text` in backticks, as a reason shows what was given, with control, invisible and bidirectional characters escaped as Rust escapes them, so that none can break or reorder the reason, and the quotes and backslash, which Rust would also escape, as written.
+/// `text` in backticks, as a reason shows what was given, with every character that Rust's `char::escape_debug` escapes so escaped, among them control, invisible, bidirectional and combining characters, so that none can break or reorder the reason, but for the quotes and backslash, which are written as typed.
 fn quoted(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('`');
@@ -387,7 +387,7 @@ mod tests {
             "the URL `ws://a\\tb/`: expected a host of the characters RFC 3986 allows in one, observed `\\t`"
         );
         assert_eq!(refusal("ws://:9001/"), "a host, observed none");
-        // Only control characters are escaped, in what was given and in what is observed, so a reason shows a valid URL as it was typed.
+        // What Rust escapes, but for the quotes and backslash, is escaped, in what was given and in what is observed, so a reason shows a valid URL as it was typed.
         assert_eq!(
             ServerUrl::parse("ws://h:\r\n/?a='b'#f", SCHEMES)
                 .unwrap_err()
