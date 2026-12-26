@@ -1,8 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use crate::{Captures, Event, Protocol, Reason, Transcript, Transmission};
-use std::time::{Duration, Instant};
+use crate::{Captures, Deadline, Event, Protocol, Reason, SendError, Transcript, Transmission};
+use std::time::Duration;
 
 /// The session's connection to the implementation under test, through which the interpreter runs a case.
 ///
@@ -57,48 +57,5 @@ pub trait Exchange<P: Protocol> {
     /// The time since the case began, for an exchange that keeps time.
     fn elapsed(&self) -> Option<Duration> {
         None
-    }
-}
-
-/// When an expectation's window ends, as an exchange that keeps time measures it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Deadline(Option<Instant>);
-
-impl Deadline {
-    /// A deadline at `instant`.
-    pub fn at(instant: Instant) -> Self {
-        Self(Some(instant))
-    }
-
-    /// No deadline, for an exchange that keeps no time and answers at once.
-    pub fn none() -> Self {
-        Self(None)
-    }
-
-    /// The instant, if the deadline has one.
-    pub fn instant(&self) -> Option<Instant> {
-        self.0
-    }
-}
-
-/// Why a send failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SendError {
-    /// A frame could not be encoded, such as for a capture that was not set: a mistake in the case or an expectation that should have ended it.
-    Encoding(Reason),
-    /// Writing failed, such as because the implementation closed the connection.
-    Transport(Reason),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Deadline;
-    use std::time::Instant;
-
-    #[test]
-    fn deadlines() {
-        let now = Instant::now();
-        assert_eq!(Deadline::at(now).instant(), Some(now));
-        assert_eq!(Deadline::none().instant(), None);
     }
 }

@@ -67,7 +67,7 @@ impl<P: Protocol> fmt::Display for Transmission<P> {
             .iter()
             .map(|payload| match payload {
                 Payload::Frame(frame) => format!("{frame:?}"),
-                Payload::Bytes(bytes) => crate::transcript::EscapedBytes(bytes).to_string(),
+                Payload::Bytes(bytes) => crate::entry::EscapedBytes(bytes).to_string(),
             })
             .collect();
         let payloads = payloads.join(", ");

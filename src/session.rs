@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use crate::transcript::EventDescription;
+use crate::entry::EventDescription;
 use crate::expect::Alternatives;
 use crate::step::Seconds;
 use crate::{
