@@ -31,6 +31,21 @@ fn path(character: char) -> bool {
     plain(character) || ":@/?".contains(character)
 }
 
+/// `text` in backticks, as a reason shows what was given, with its control characters escaped, so that a line break cannot break the reason, and every other character as written.
+fn quoted(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('`');
+    for character in text.chars() {
+        if character.is_control() {
+            quoted.extend(character.escape_debug());
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('`');
+    quoted
+}
+
 /// The names of `schemes`, such as "`ws` or `wss`".
 fn names(schemes: &[Scheme]) -> String {
     let names: Vec<String> = schemes
@@ -51,7 +66,7 @@ impl ServerUrl {
     /// When `text` is not such a URL, saying what it lacks or holds that it should not.
     pub fn parse(text: &str, schemes: &[Scheme]) -> Result<Self, Reason> {
         let refused = |expected: &str, observed: &str| {
-            Reason::new(format!("the URL `{}`", text.escape_debug()))
+            Reason::new(format!("the URL {}", quoted(text)))
                 .with_expected(expected)
                 .with_observed(observed)
         };
@@ -67,23 +82,18 @@ impl ServerUrl {
         let scheme = *schemes
             .iter()
             .find(|scheme| scheme.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| {
-                refused(
-                    &format!("the scheme {}", names(schemes)),
-                    &format!("`{name}`"),
-                )
-            })?;
+            .ok_or_else(|| refused(&format!("the scheme {}", names(schemes)), &quoted(name)))?;
         if let Some((_, fragment)) = rest.split_once('#') {
             return Err(refused(
                 "no fragment, which no server is sent",
-                &format!("`#{fragment}`"),
+                &quoted(&format!("#{fragment}")),
             ));
         }
         let (authority, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
             return Err(refused(
                 "no userinfo, which no server is sent",
-                &format!("`{userinfo}@`"),
+                &quoted(&format!("{userinfo}@")),
             ));
         }
         let (written, host, port) = match authority.strip_prefix('[') {
@@ -92,15 +102,12 @@ impl ServerUrl {
                     .split_once(']')
                     .ok_or_else(|| refused("`]` closing the IPv6 address", "none"))?;
                 address.parse::<Ipv6Addr>().map_err(|_| {
-                    refused(
-                        "an IPv6 address within the brackets",
-                        &format!("`{address}`"),
-                    )
+                    refused("an IPv6 address within the brackets", &quoted(address))
                 })?;
                 let port = match after {
                     "" => None,
                     _ => Some(after.strip_prefix(':').ok_or_else(|| {
-                        refused("`:` and the port after the brackets", &format!("`{after}`"))
+                        refused("`:` and the port after the brackets", &quoted(after))
                     })?),
                 };
                 (&authority[..address.len() + 2], address, port)
@@ -121,7 +128,7 @@ impl ServerUrl {
                         ),
                         _ => refused(
                             "a host of the characters RFC 3986 allows in one",
-                            &format!("`{}`", character.escape_debug()),
+                            &quoted(character.encode_utf8(&mut [0; 4])),
                         ),
                     });
                 }
@@ -140,7 +147,7 @@ impl ServerUrl {
                 if numeric && host.parse::<Ipv4Addr>().is_err() {
                     return Err(refused(
                         "an IPv4 address in dotted-decimal form, as a host ending in a number is taken for an address",
-                        &format!("`{host}`"),
+                        &quoted(host),
                     ));
                 }
                 (host, host, port)
@@ -152,7 +159,7 @@ impl ServerUrl {
                 .parse::<u16>()
                 .ok()
                 .filter(|&port| port > 0 && digits.bytes().all(|byte| byte.is_ascii_digit()))
-                .ok_or_else(|| refused("a port from 1 to 65535", &format!("`{digits}`")))?,
+                .ok_or_else(|| refused("a port from 1 to 65535", &quoted(digits)))?,
         };
         let mut characters = target.chars();
         while let Some(character) = characters.next() {
@@ -164,14 +171,14 @@ impl ServerUrl {
             if !encoded && !path(character) {
                 return Err(refused(
                     "a path and query of the characters RFC 3986 allows in them, with any other percent-encoded",
-                    &format!("`{}`", character.escape_debug()),
+                    &quoted(character.encode_utf8(&mut [0; 4])),
                 ));
             }
         }
         Ok(Self::new(scheme, written, host, port, target))
     }
 
-    /// The URL of a server named by its `address` alone, requesting `/`, under the first of `schemes` that speaks TLS as the peer does with the server when `tls` is set, or else the first, which then fails the case on connecting.
+    /// The URL of a server named by its `address` alone, requesting `/`, under the first of `schemes` whose TLS is `tls`, the peer's with the server, or else the first, whose TLS, not being the peer's, then fails the case on connecting.
     pub(super) fn of_address(address: SocketAddr, tls: bool, schemes: &[Scheme]) -> Self {
         let scheme = schemes
             .iter()
@@ -271,7 +278,7 @@ mod tests {
 
     fn refusal(text: &str) -> String {
         let reason = ServerUrl::parse(text, SCHEMES).unwrap_err().to_string();
-        let prefix = format!("the URL `{}`: expected ", text.escape_debug());
+        let prefix = format!("the URL {}: expected ", super::quoted(text));
         assert!(reason.starts_with(&prefix), "{reason}");
         reason[prefix.len()..].to_owned()
     }
@@ -380,6 +387,17 @@ mod tests {
             "the URL `ws://a\\tb/`: expected a host of the characters RFC 3986 allows in one, observed `\\t`"
         );
         assert_eq!(refusal("ws://:9001/"), "a host, observed none");
+        // Only control characters are escaped, in what was given and in what is observed, so a reason shows a valid URL as it was typed.
+        assert_eq!(
+            ServerUrl::parse("ws://h:\r\n/?a='b'#f", SCHEMES)
+                .unwrap_err()
+                .to_string(),
+            "the URL `ws://h:\\r\\n/?a='b'#f`: expected no fragment, which no server is sent, observed `#f`"
+        );
+        assert_eq!(
+            refusal("ws://h:\r\n/"),
+            "a port from 1 to 65535, observed `\\r\\n`"
+        );
         assert_eq!(
             refusal("ws://ex%61mple.com/"),
             "a host without percent-encoding, which the peer does not decode, observed `%`"
@@ -414,7 +432,8 @@ mod tests {
                 refusal(&format!("ws://localhost/a{character}")),
                 format!(
                     "a path and query of the characters RFC 3986 allows in them, with any other percent-encoded, observed `{}`",
-                    character.chars().next().unwrap().escape_debug()
+                    super::quoted(&character[..character.chars().next().unwrap().len_utf8()])
+                        .trim_matches('`')
                 )
             );
         }
