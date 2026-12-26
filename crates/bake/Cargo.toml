@@ -1,0 +1,23 @@
+[package]
+name = "bake-conformance"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Bake tasks for conformance suites built on base-conformance: corpus updates and the independence check"
+repository = "https://github.com/base-rs/base-conformance"
+readme = "readme.md"
+include = ["src/**", "Cargo.toml", "readme.md", "license.md"]
+
+[dependencies]
+# Tasks register through Bake's linkme slice, so they are visible only to a task package that links the same Bake. Accept every 0.x release from 0.20, as the other task libraries do, so that Cargo can select one Bake for both.
+bake = ">=0.20"
+# Bake depends on both already; they read `cargo metadata` and serialise the tasks' results.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"

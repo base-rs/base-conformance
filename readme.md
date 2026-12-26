@@ -6,7 +6,33 @@ A suite's test peer, written in Rust, plays the other end of a connection: it se
 
 ## Status
 
-Proposed and accepted 2026-12-26, with all its questions decided by the user on 2026-12-26 or settled by following upstream, including that this repository holds only shared scaffolding and each suite lives in its protocol's repository. There is no code yet. The [proposal](design/proposal.md) describes the interface under test, how cases are written, where the scaffolding and the suites live, importing Autobahn's and h2spec's cases, roadmap placement, and a path to formal verification in Lean.
+Proposed and accepted 2026-12-26, with all its questions decided by the user on 2026-12-26 or settled by following upstream, including that this repository holds only shared scaffolding and each suite lives in its protocol's repository. The [proposal](design/proposal.md) describes the interface under test, how cases are written, where the scaffolding and the suites live, importing Autobahn's and h2spec's cases, roadmap placement, and a path to formal verification in Lean.
+
+The `base-conformance` crate has the case model, the interpreter and `Session`, verdicts with nested reasons, transcripts, declared features and expected verdicts with strict grading, and the macro machinery that expands a suite's case list into named tests. Its self-tests in `tests/echo/` define a small line-based echo protocol and a suite for it, which show how a suite is written. The `network` feature adds the wire driver: `ServerCase` runs a case against a server's address on the calling thread, and `ClientCase` gives a client under test a URL of its own and judges what it reports, with blocking sockets, split writes and timed transcripts; the `tls` feature carries both over rustls with the caller's configuration. The `export` feature writes a suite's cases as JSON with a versioned schema, [`schema/export.json`](schema/export.json), each frame with the bytes the suite's reference encoder makes of it unless it depends on a capture. The `runner` feature is the runner as a library, from which each wire suite builds its binary: `run` against a server's address or a client command, with declared features and an expectations file, writing a JSON Lines report, JUnit XML and transcripts; `list`; `export`; and `compare`, which maps cases to an upstream's report by origin. [`bake-conformance`](crates/bake/readme.md) has `conformance:corpus:update`, which vendors a corpus at a revision and writes its record and generated case list, and `conformance:check`, the independence check.
+
+## Usage
+
+A suite depends on `base-conformance` with the features it needs, and its repository's private Bake package on `bake-conformance`:
+
+```sh
+cargo add base-conformance --features network
+cargo add --manifest-path bake/Cargo.toml bake-conformance
+cargo bake --regenerate
+```
+
+See [Writing a Suite](context/writing-a-suite.md) for the protocol, cases, case lists and test macros, grading, the wire driver, export, the runner and vendored corpora, and the [`bake-conformance` readme](crates/bake/readme.md) for its tasks.
+
+## Development
+
+Install the [Bake launcher](https://github.com/base-rs/bake), then run `cargo bake test`. CI requires complete source-region coverage with all features and with none, `cargo bake test:coverage --all-targets true --all-features true` and `cargo bake test:coverage --all-targets true`, and builds the published crates with the declared minimum Rust version.
+
+## Contributing
+
+Open an issue or pull request on [GitHub](https://github.com/base-rs/base-conformance).
+
+### Agent Context
+
+Run `cargo bake agent:context:install` to install shared context and skills, then inspect `.agents/context/index.md`. Follow `.agents/implementation.md`, discover `design/*.md` before implementation, and use the installed design review skills.
 
 ## See Also
 

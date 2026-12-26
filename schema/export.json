@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/export.json",
+  "title": "base-conformance export, version 1",
+  "description": "A conformance suite's cases, generated from its Rust values. A suite's own frames, handshakes and patterns are described by the suite.",
+  "type": "object",
+  "required": ["schema", "version", "suite", "case_count", "fallback_count", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "base-conformance/export" },
+    "version": { "const": 1 },
+    "suite": { "type": "string", "description": "The suite's name, such as `websocket`." },
+    "case_count": { "type": "integer", "minimum": 0 },
+    "fallback_count": { "type": "integer", "minimum": 0, "description": "How many cases are written as functions over the session, and appear with their metadata only." },
+    "cases": { "type": "array", "items": { "$ref": "#/$defs/case" } }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "required": ["identifier", "role", "reference", "origin", "feature"],
+      "additionalProperties": false,
+      "properties": {
+        "identifier": { "type": "string" },
+        "role": { "$ref": "#/$defs/role" },
+        "reference": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["document", "section", "level", "text"],
+              "additionalProperties": false,
+              "properties": {
+                "document": { "type": "string", "description": "Such as `RFC 6455`." },
+                "section": { "type": "string", "description": "Such as `5.5`." },
+                "level": { "enum": ["must", "should", "may", "informational"] },
+                "text": { "type": "string", "description": "The requirement, as the document states it." }
+              }
+            }
+          ]
+        },
+        "origin": { "$ref": "#/$defs/origin" },
+        "feature": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "object", "required": ["requires"], "additionalProperties": false, "properties": { "requires": { "type": "string" } } },
+            { "type": "object", "required": ["undeclared"], "additionalProperties": false, "properties": { "undeclared": { "type": "string" } } }
+          ]
+        },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "fallback": {
+          "type": "object",
+          "required": ["reason"],
+          "additionalProperties": false,
+          "properties": { "reason": { "type": "string", "description": "Why the case model cannot express the case." } }
+        }
+      },
+      "oneOf": [{ "required": ["steps"] }, { "required": ["fallback"] }]
+    },
+    "role": { "enum": ["server", "client"], "description": "The role of the implementation under test." },
+    "origin": {
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "additionalProperties": false, "properties": { "kind": { "const": "specification" } } },
+        {
+          "type": "object",
+          "required": ["kind", "upstream", "identifier"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "upstream" }, "upstream": { "type": "string" }, "identifier": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "reason"],
+          "additionalProperties": false,
+          "properties": { "kind": { "const": "base" }, "reason": { "type": "string" } }
+        }
+      ]
+    },
+    "bytes": { "type": "string", "pattern": "^([0-9a-f]{2})*$", "description": "Bytes in lowercase hexadecimal." },
+    "seconds": { "type": "number", "minimum": 0 },
+    "suite_value": { "description": "A value of the suite's own vocabulary, as the suite serialises it." },
+    "step": {
+      "oneOf": [
+        { "type": "object", "required": ["step"], "additionalProperties": false, "properties": { "step": { "enum": ["connect", "close_sending"] } } },
+        {
+          "type": "object",
+          "required": ["step", "handshake"],
+          "additionalProperties": false,
+          "properties": { "step": { "const": "open" }, "handshake": { "$ref": "#/$defs/suite_value" } }
+        },
+        {
+          "type": "object",
+          "required": ["step", "payloads", "split"],
+          "additionalProperties": false,
+          "properties": {
+            "step": { "const": "send" },
+            "payloads": { "type": "array", "items": { "$ref": "#/$defs/payload" } },
+            "split": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "The offsets at which the encoded bytes are written separately." }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["step", "duration_seconds"],
+          "additionalProperties": false,
+          "properties": { "step": { "enum": ["wait", "expect_nothing"] }, "duration_seconds": { "$ref": "#/$defs/seconds" } }
+        },
+        {
+          "type": "object",
+          "required": ["step", "window_seconds", "alternatives", "otherwise"],
+          "additionalProperties": false,
+          "properties": {
+            "step": { "enum": ["expect", "report"] },
+            "window_seconds": { "oneOf": [{ "type": "null", "description": "The suite's timeout." }, { "$ref": "#/$defs/seconds" }] },
+            "alternatives": { "type": "array", "items": { "$ref": "#/$defs/alternative" } },
+            "otherwise": {
+              "oneOf": [
+                { "enum": ["requirement", "continue"] },
+                { "type": "object", "required": ["end"], "additionalProperties": false, "properties": { "end": { "$ref": "#/$defs/verdict" } } }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "payload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["frame", "bytes"],
+          "additionalProperties": false,
+          "properties": { "frame": { "$ref": "#/$defs/suite_value" }, "bytes": { "$ref": "#/$defs/bytes" } }
+        },
+        {
+          "type": "object",
+          "required": ["frame", "unencoded"],
+          "additionalProperties": false,
+          "properties": {
+            "frame": { "$ref": "#/$defs/suite_value" },
+            "unencoded": { "type": "string", "description": "Why the frame has no bytes, such as a capture it depends on." }
+          }
+        },
+        { "type": "object", "required": ["bytes"], "additionalProperties": false, "properties": { "bytes": { "$ref": "#/$defs/bytes" } } }
+      ]
+    },
+    "alternative": {
+      "type": "object",
+      "required": ["expected", "then", "verdict", "capture"],
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "oneOf": [
+            { "const": "closed" },
+            {
+              "type": "object",
+              "required": ["pattern", "description"],
+              "additionalProperties": false,
+              "properties": { "pattern": { "$ref": "#/$defs/suite_value" }, "description": { "type": "string" } }
+            }
+          ]
+        },
+        "then": { "enum": ["continue", "end"] },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "capture": { "type": ["string", "null"] }
+      }
+    },
+    "verdict": {
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "additionalProperties": false, "properties": { "kind": { "const": "pass" } } },
+        {
+          "type": "object",
+          "required": ["kind", "reason"],
+          "additionalProperties": false,
+          "properties": { "kind": { "enum": ["non-strict", "informational", "unimplemented", "fail"] }, "reason": { "$ref": "#/$defs/reason" } }
+        }
+      ]
+    },
+    "reason": {
+      "type": "object",
+      "required": ["subject", "expected", "observed", "upstream_grade", "nested"],
+      "additionalProperties": false,
+      "properties": {
+        "subject": { "type": "string" },
+        "expected": { "type": ["string", "null"] },
+        "observed": { "type": ["string", "null"] },
+        "upstream_grade": { "type": ["string", "null"], "description": "Upstream's own grade, such as Autobahn's `WRONG CODE`." },
+        "nested": { "type": "array", "items": { "$ref": "#/$defs/reason" } }
+      }
+    }
+  }
+}

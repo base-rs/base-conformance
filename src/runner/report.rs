@@ -1,0 +1,245 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
+//! The runner's records: the JSON Lines report, its summary, and JUnit XML.
+
+use super::configuration::{Configuration, Target};
+use crate::export::node::{self, Node};
+use crate::{ExpectedVerdict, Feature, Metadata, Reason, Verdict, VerdictKind};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The version of the report's records, which changes whenever their form does.
+pub const VERSION: u64 = 1;
+
+/// The JSON Schema of the report's records, `schema/report.json`, which refers to the export's schema, [`export::SCHEMA`](crate::export::SCHEMA), for what the two share.
+pub const SCHEMA: &str = include_str!("../../schema/report.json");
+
+/// One case's result in a run.
+pub(super) struct CaseResult<F> {
+    pub(super) metadata: Metadata<F>,
+    /// The verdict, or `None` when the case does not apply.
+    pub(super) verdict: Option<Verdict>,
+    pub(super) not_applicable: Option<Reason>,
+    pub(super) expected: Option<ExpectedVerdict>,
+    /// Why the verdict was not the one expected.
+    pub(super) unexpected: Option<Reason>,
+    pub(super) duration: Option<Duration>,
+    /// The case's transcript, kept for the JUnit report when its verdict was unexpected.
+    pub(super) transcript: Option<String>,
+    pub(super) transcript_path: Option<PathBuf>,
+}
+
+fn line(node: &Node<'_, ()>) -> String {
+    let mut line = serde_json::to_string(node).expect("a report record serialises");
+    line.push('\n');
+    line
+}
+
+/// The report's first record: the suite, the target, the declared features, and whether the run was filtered, in which case the report is partial and not evidence.
+pub(super) fn header(suite: &str, configuration: &Configuration, features: &[&str]) -> String {
+    let target = match &configuration.target {
+        Target::Server { name, .. } => Node::Map(vec![
+            ("role", Node::text("server")),
+            ("address", Node::text(name)),
+        ]),
+        Target::Client(command) => Node::Map(vec![
+            ("role", Node::text("client")),
+            (
+                "command",
+                Node::Array(command.iter().map(Node::text).collect()),
+            ),
+        ]),
+    };
+    line(&Node::Map(vec![
+        ("record", Node::text("run")),
+        ("version", Node::Unsigned(VERSION)),
+        ("suite", Node::text(suite)),
+        ("target", target),
+        ("tls", Node::Bool(configuration.tls)),
+        (
+            "features",
+            Node::Array(
+                features
+                    .iter()
+                    .map(|&feature| Node::text(feature))
+                    .collect(),
+            ),
+        ),
+        ("partial", Node::Bool(!configuration.cases.is_empty())),
+        (
+            "cases",
+            Node::Array(configuration.cases.iter().map(Node::text).collect()),
+        ),
+    ]))
+}
+
+/// One case's record.
+fn optional_reason(reason: Option<&Reason>) -> Node<'_, ()> {
+    reason.map_or(Node::Null, node::reason)
+}
+
+pub(super) fn record<F: Feature>(suite: &str, result: &CaseResult<F>) -> String {
+    let mut entries = vec![("record", Node::text("case")), ("suite", Node::text(suite))];
+    entries.extend(node::metadata(&result.metadata));
+
+    let expected = result.expected.as_ref().map_or(Node::Null, |entry| {
+        Node::Map(vec![
+            ("kind", Node::text(entry.verdict.name())),
+            ("reason", Node::text(&*entry.reason)),
+        ])
+    });
+    entries.extend([
+        (
+            "verdict",
+            result.verdict.as_ref().map_or(Node::Null, node::verdict),
+        ),
+        (
+            "not_applicable",
+            optional_reason(result.not_applicable.as_ref()),
+        ),
+        ("expected", expected),
+        ("unexpected", optional_reason(result.unexpected.as_ref())),
+        (
+            "duration_seconds",
+            result
+                .duration
+                .map_or(Node::Null, |duration| Node::Float(duration.as_secs_f64())),
+        ),
+        (
+            "transcript",
+            result
+                .transcript_path
+                .as_ref()
+                .map_or(Node::Null, |path| Node::text(path.display().to_string())),
+        ),
+    ]);
+    line(&Node::Map(entries))
+}
+
+/// Counts the results by verdict, lists every unexpected verdict, and says when the run was partial.
+pub(super) fn summary<F>(suite: &str, results: &[CaseResult<F>], partial: bool) -> String {
+    let count = |kind: Option<VerdictKind>| {
+        results
+            .iter()
+            .filter(|result| result.verdict.as_ref().map(Verdict::kind) == kind)
+            .count()
+    };
+    let kinds = [
+        VerdictKind::Pass,
+        VerdictKind::NonStrict,
+        VerdictKind::Informational,
+        VerdictKind::Unimplemented,
+        VerdictKind::Fail,
+    ];
+    let mut counts: Vec<String> = kinds
+        .iter()
+        .map(|&kind| format!("{}: {}", kind.name(), count(Some(kind))))
+        .collect();
+    counts.push(format!("not applicable: {}", count(None)));
+    let unexpected: Vec<&CaseResult<F>> = results
+        .iter()
+        .filter(|result| result.unexpected.is_some())
+        .collect();
+    let mut summary = format!(
+        "{suite}: {} cases\n{}\n{} unexpected\n",
+        results.len(),
+        counts.join(", "),
+        unexpected.len()
+    );
+    for result in unexpected {
+        let reason = result
+            .unexpected
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        summary.push_str(&format!("\n{}: {reason}\n", result.metadata.identifier));
+    }
+    if partial {
+        summary.push_str(
+            "\npartial: only the cases named by `--case` ran, so the report is not evidence\n",
+        );
+    }
+    summary
+}
+
+/// `text` as XML character data or an attribute's value. XML 1.0 has no form at all for most control characters, not even a reference, so they are written as Rust writes them escaped, as reasons write the bytes an implementation sent.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\t' | '\n' | '\r' => escaped.push(character),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                escaped.extend(character.escape_unicode())
+            }
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// The results as JUnit XML, as h2spec writes it: an unexpected verdict is a failure, with its reason and transcript, and a case that did not run is skipped.
+pub(super) fn junit<F>(suite: &str, results: &[CaseResult<F>]) -> String {
+    let failure_count = results
+        .iter()
+        .filter(|result| result.unexpected.is_some())
+        .count();
+    let skipped_count = results
+        .iter()
+        .filter(|result| result.duration.is_none())
+        .count();
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failure_count}\" skipped=\"{skipped_count}\">\n",
+        escape(suite),
+        results.len()
+    );
+    for result in results {
+        let time = result
+            .duration
+            .map(|duration| format!(" time=\"{:.6}\"", duration.as_secs_f64()))
+            .unwrap_or_default();
+        xml.push_str(&format!(
+            "    <testcase name=\"{}\" classname=\"{}.{}\"{time}",
+            escape(&result.metadata.identifier),
+            escape(suite),
+            result.metadata.role
+        ));
+        let skipped = result
+            .verdict
+            .as_ref()
+            .and_then(Verdict::reason)
+            .filter(|_| result.duration.is_none())
+            .or(result.not_applicable.as_ref());
+        match (&result.unexpected, skipped) {
+            (Some(reason), _) => {
+                let message = reason.subject();
+                let transcript = result.transcript.as_deref().unwrap_or_default();
+                xml.push_str(&format!(">\n      <failure message=\"{}\">{}\n\ntranscript:\n{}</failure>\n    </testcase>\n", escape(message), escape(&reason.to_string()), escape(transcript)));
+            }
+            (None, Some(reason)) => xml.push_str(&format!(
+                ">\n      <skipped message=\"{}\"/>\n    </testcase>\n",
+                escape(&reason.to_string())
+            )),
+            (None, None) => xml.push_str("/>\n"),
+        }
+    }
+    xml.push_str("  </testsuite>\n</testsuites>\n");
+    xml
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape;
+
+    #[test]
+    fn escapes_what_xml_cannot_hold() {
+        assert_eq!(
+            escape("a\u{1}b\t\n\r<&>\"\u{fffe}\u{ffff}\u{1b}é"),
+            "a\\u{1}b\t\n\r&lt;&amp;&gt;&quot;\\u{fffe}\\u{ffff}\\u{1b}é"
+        );
+    }
+}

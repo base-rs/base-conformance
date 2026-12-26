@@ -1,0 +1,47 @@
+[package]
+name = "base-conformance"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Shared case model, interpreter, wire driver and runner for conformance suites of protocol implementations"
+repository = "https://github.com/base-rs/base-conformance"
+readme = "readme.md"
+include = ["src/**", "schema/**", "context/**", "Cargo.toml", "readme.md", "license.md", "releases.md"]
+
+[workspace]
+members = ["bake", "crates/bake"]
+resolver = "3"
+
+[workspace.metadata.bake]
+manifest = "bake/Cargo.toml"
+
+[workspace.metadata.bake.release]
+# The proposal and design notes are not changes to the published crates.
+notes-exclude = ["design"]
+reviewers = ["base-rs/maintainers"]
+
+[features]
+# The test peer's wire driver: `std::net` sockets on the peer's own thread, which read with timeouts and write without blocking, reading what the implementation sends whenever the socket takes no more.
+network = []
+# TLS for the wire driver, driving rustls's connection directly. The caller supplies the rustls configuration, and with it the cryptographic provider.
+tls = ["network", "dep:rustls"]
+# The language-independent export of a suite's cases, through serde.
+export = ["dep:serde"]
+# The runner as a library, from which each wire suite builds its binary: JSON Lines and JUnit reports, `list`, `export`, and the comparison with upstream by origin.
+runner = ["network", "export", "dep:serde_json"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["std"], optional = true }
+serde_json = { version = "1", optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["std"], optional = true }
+
+[dev-dependencies]
+boon = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rcgen = "0.14.7"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+
+[lints.rust]
+unsafe_code = "forbid"
