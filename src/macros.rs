@@ -1,0 +1,96 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
+/// Expands a suite's case list, for suite authors.
+///
+/// A suite writes each case list once, in a hidden macro of its own that passes its mode through to this one, and builds its public test macro and its listing function on that macro:
+///
+/// ```text
+/// #[doc(hidden)]
+/// #[macro_export]
+/// macro_rules! __server_cases {
+///     ($($mode:tt)*) => {
+///         $crate::__base_conformance::expand_cases! { ($($mode)*) protocol: $crate::Echo;
+///             section_1 {
+///                 echoes_a_line => $crate::cases::echoes_a_line(),
+///             }
+///         }
+///     };
+/// }
+///
+/// #[macro_export]
+/// macro_rules! server_tests {
+///     (run: $($run:tt)::+ $(, features: [$($feature:ident),* $(,)?])? $(, expect: { $($expect:tt)* })? $(,)?) => {
+///         $crate::__server_cases! { tests { run: $($run)::+, features: [$($($crate::Feature::$feature),*)?], expect: { $($($expect)*)? } } }
+///     };
+/// }
+///
+/// pub fn server_cases() -> Vec<base_conformance::Case<Echo>> {
+///     __server_cases!(list)
+/// }
+/// ```
+///
+/// The suite re-exports this crate as `__base_conformance`, hidden, so that its macros reach this one through `$crate` from the implementation's crate. Each case is `name => expression`, where the expression builds the case named `name`, through `$crate` paths; cases are grouped in non-empty sections, which become modules.
+///
+/// In `tests` mode, the expansion imports the runner function, generates one `#[test]` per case in a module per section, and a `listed_verdicts` test that checks the expectations against the suite. Each test builds its case, checks that the case's identifier is the test's name, skips it with a printed note when it does not apply to the declared features, hands it to the runner function as the type that function takes, and grades the outcome, failing with the case's nested reason and transcript. Expectations are `name: non_strict("reason")` or `name: failing("reason")`; `unimplemented` is refused, since an implementation says it does not support a feature by not declaring it.
+///
+/// In `list` mode, the expansion is a `Vec` of every case, for listings, export and the runner.
+#[macro_export]
+macro_rules! expand_cases {
+	(
+		(tests { run: $($run:tt)::+, features: [$($feature:expr),* $(,)?], expect: { $($name:ident : $verdict:ident $reason:tt),* $(,)? } $(,)? })
+		protocol: $protocol:ty;
+		$($section:ident { $($case:ident => $value:expr),+ $(,)? })*
+	) => {
+		#[allow(unused_imports)]
+		use $($run)::+ as __conformance_run;
+
+		#[allow(dead_code)]
+		fn __conformance_declaration() -> $crate::Declaration<<$protocol as $crate::Protocol>::Feature> {
+			$crate::Declaration::new([$($feature),*], [$($crate::__expected_verdict!($name: $verdict $reason)),*])
+		}
+
+		#[test]
+		fn listed_verdicts() {
+			let cases: &[(&str, $crate::CaseBuilder<$protocol>)] = &[$($((stringify!($case), || $value)),+),*];
+			$crate::__private::check(&__conformance_declaration(), cases);
+		}
+
+		$(
+			mod $section {
+				$(
+					#[test]
+					fn $case() {
+						$crate::__private::test::<$protocol, _>(super::__conformance_declaration(), stringify!($case), $value, super::__conformance_run);
+					}
+				)+
+			}
+		)*
+	};
+	(
+		(list)
+		protocol: $protocol:ty;
+		$($section:ident { $($case:ident => $value:expr),+ $(,)? })*
+	) => {{
+		let cases: ::std::vec::Vec<$crate::Case<$protocol>> = ::std::vec![$($($value),+),*];
+		cases
+	}};
+}
+
+/// One entry of an implementation's expectations, refusing entries that cannot be expectations.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __expected_verdict {
+	($case:ident: non_strict ($reason:expr)) => {
+		$crate::ExpectedVerdict::non_strict(stringify!($case), $reason)
+	};
+	($case:ident: failing ($reason:expr)) => {
+		$crate::ExpectedVerdict::failing(stringify!($case), $reason)
+	};
+	($case:ident: unimplemented $reason:tt) => {
+		::std::compile_error!(::std::concat!("`", ::std::stringify!($case), "` cannot be listed as unimplemented: an implementation says it does not support a feature by not declaring it"))
+	};
+	($case:ident: $verdict:ident $reason:tt) => {
+		::std::compile_error!(::std::concat!("`", ::std::stringify!($case), "` is listed as `", ::std::stringify!($verdict), "`: list `non_strict(\"reason\")` or `failing(\"reason\")`"))
+	};
+}

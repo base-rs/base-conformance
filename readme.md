@@ -6,7 +6,9 @@ A suite's test peer, written in Rust, plays the other end of a connection: it se
 
 ## Status
 
-Proposed and accepted 2026-12-26, with all its questions decided by the user on 2026-12-26 or settled by following upstream, including that this repository holds only shared scaffolding and each suite lives in its protocol's repository. There is no code yet. The [proposal](design/proposal.md) describes the interface under test, how cases are written, where the scaffolding and the suites live, importing Autobahn's and h2spec's cases, roadmap placement, and a path to formal verification in Lean.
+Proposed and accepted 2026-12-26, with all its questions decided by the user on 2026-12-26 or settled by following upstream, including that this repository holds only shared scaffolding and each suite lives in its protocol's repository. The [proposal](design/proposal.md) describes the interface under test, how cases are written, where the scaffolding and the suites live, importing Autobahn's and h2spec's cases, roadmap placement, and a path to formal verification in Lean.
+
+The `base-conformance` crate has the case model, the interpreter and `Session`, verdicts with nested reasons, transcripts, declared features and expected verdicts with strict grading, and the macro machinery that expands a suite's case list into named tests. Its self-tests in `tests/echo/` define a small line-based echo protocol and a suite for it, which show how a suite is written. The wire driver, export, the runner library and `bake-conformance` are in progress.
 
 ## See Also
 

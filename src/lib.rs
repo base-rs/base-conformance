@@ -1,0 +1,51 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
+//! Shared scaffolding for conformance suites of protocol implementations.
+//!
+//! A suite's test peer plays the other end of a connection: it sends valid, invalid and adversarial input and grades the replies, as Autobahn|Testsuite does for WebSocket and h2spec for HTTP/2. This crate holds what every suite shares, and no suite of its own:
+//!
+//! - the case model: a [`Case`] is data, its metadata and [`Step`]s, which a suite's [`Protocol`] extends with its frames, observations and patterns;
+//! - the interpreter and [`Session`], which run a case through an [`Exchange`] with the implementation under test;
+//! - [`Verdict`]s, graded as Autobahn grades them, each failure carrying a nested [`Reason`], and [`Transcript`]s of what was exchanged;
+//! - the implementation's [`Declaration`] of its optional features and expected verdicts, and strict grading against it;
+//! - [`expand_cases!`], the macro machinery that expands a suite's case list into named `#[test]` functions.
+//!
+//! Suites live with their protocols, such as `base-http-websocket-conformance` in base-http; see the [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md).
+#![forbid(unsafe_code)]
+
+mod capture;
+mod case;
+mod declaration;
+mod exchange;
+mod macros;
+mod protocol;
+mod reason;
+mod run;
+mod session;
+mod step;
+mod transcript;
+mod verdict;
+
+#[doc(hidden)]
+#[path = "private.rs"]
+pub mod __private;
+
+pub use capture::{Captures, Integer, Value};
+pub use case::{
+    Body, Case, CaseBuilder, FeatureCondition, Function, Level, Metadata, Origin, Reference,
+    Section,
+};
+pub use declaration::{Applicability, Declaration, ExpectedVerdict};
+pub use exchange::{Deadline, Exchange, SendError};
+pub use protocol::{Closure, Event, Feature, NoFeature, Pattern, Progress, Protocol, Role};
+pub use reason::Reason;
+pub use run::{CaseRun, Completed, Outcome, Prepare};
+pub use session::{Flow, Session};
+pub use step::{
+    Alternative, Expect, Expected, Otherwise, Payload, Step, Then, Transmission, capture,
+    close_sending, connect, earn, end, expect, expect_closed, expect_nothing_for, expect_report,
+    milliseconds, on, on_closed, open, proceed, seconds, send, send_bytes, transmit, wait, within,
+};
+pub use transcript::{Entry, Record, Transcript};
+pub use verdict::{Verdict, VerdictKind};
