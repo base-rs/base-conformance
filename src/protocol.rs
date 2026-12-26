@@ -70,6 +70,9 @@ impl fmt::Display for Role {
 ///
 /// A suite defines its features as a closed set, usually an enumeration, and defines what supporting each means, following upstream.
 pub trait Feature: Copy + Eq + fmt::Debug + Send + Sync + 'static {
+    /// Every feature of the protocol, so that a runner's configuration can name them.
+    const ALL: &'static [Self];
+
     /// The feature's name in reports and messages, such as `permessage-deflate`.
     fn name(&self) -> &'static str;
 }
@@ -79,6 +82,8 @@ pub trait Feature: Copy + Eq + fmt::Debug + Send + Sync + 'static {
 pub enum NoFeature {}
 
 impl Feature for NoFeature {
+    const ALL: &'static [Self] = &[];
+
     fn name(&self) -> &'static str {
         match *self {}
     }

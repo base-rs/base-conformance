@@ -11,7 +11,7 @@
 //! serde_json::to_writer_pretty(output, &export)?;
 //! ```
 
-mod node;
+pub(crate) mod node;
 
 use crate::{Body, Case, Encoder, Integer, Protocol, Role, Value};
 use node::{CaseNode, Node};

@@ -15,6 +15,8 @@ use std::time::Duration;
 /// One value of the export, or of a report record.
 pub(crate) enum Node<'a, S> {
     Null,
+    #[cfg_attr(not(feature = "runner"), allow(dead_code))]
+    Bool(bool),
     Unsigned(u64),
     Signed(i64),
     Float(f64),
@@ -29,6 +31,7 @@ impl<S: Serialize> Serialize for Node<'_, S> {
     fn serialize<T: Serializer>(&self, serializer: T) -> Result<T::Ok, T::Error> {
         match self {
             Self::Null => serializer.serialize_unit(),
+            Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Unsigned(value) => serializer.serialize_u64(*value),
             Self::Signed(value) => serializer.serialize_i64(*value),
             Self::Float(value) => serializer.serialize_f64(*value),

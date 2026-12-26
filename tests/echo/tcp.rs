@@ -16,6 +16,8 @@ pub struct Behaviour {
     pub truncates: bool,
     /// Reads everything and answers nothing.
     pub silent: bool,
+    /// Declines upper case, as a server without it does.
+    pub declines_upper: bool,
 }
 
 /// Serves one connection on loopback, returning the server's address.
@@ -29,14 +31,14 @@ pub fn serve(behaviour: Behaviour) -> SocketAddr {
         } else if behaviour.truncates {
             let _ = stream.write_all(b"partial");
         } else {
-            converse(&mut stream, behaviour.silent);
+            converse(&mut stream, behaviour);
         }
     });
     address
 }
 
 /// Answers as the echo protocol does, until `QUIT` or the end of the stream.
-pub fn converse(stream: &mut (impl Read + Write), silent: bool) {
+pub fn converse(stream: &mut (impl Read + Write), behaviour: Behaviour) {
     let mut upper = false;
     let mut pending = Vec::new();
     let mut chunk = [0; 1024];
@@ -50,6 +52,7 @@ pub fn converse(stream: &mut (impl Read + Write), silent: bool) {
             pending.drain(..=end);
             let reply = match line.as_str() {
                 "HELLO" => "WELCOME".to_owned(),
+                "HELLO upper" if behaviour.declines_upper => "WELCOME".to_owned(),
                 "HELLO upper" => {
                     upper = true;
                     "WELCOME upper".to_owned()
@@ -59,7 +62,7 @@ pub fn converse(stream: &mut (impl Read + Write), silent: bool) {
                 line if upper => line.to_uppercase(),
                 line => line.to_owned(),
             };
-            if !silent && stream.write_all(format!("{reply}\n").as_bytes()).is_err() {
+            if !behaviour.silent && stream.write_all(format!("{reply}\n").as_bytes()).is_err() {
                 return;
             }
         }
@@ -90,4 +93,24 @@ fn line(stream: &mut impl Read) -> String {
         line.push(byte[0]);
     }
     String::from_utf8(line).unwrap()
+}
+
+/// Serves every connection on loopback, each on a thread of its own, returning the server's address.
+#[cfg(feature = "runner")]
+pub fn serve_each(behaviour: Behaviour) -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            thread::spawn(move || {
+                if behaviour.truncates {
+                    let _ = stream.write_all(b"partial");
+                } else {
+                    converse(&mut stream, behaviour);
+                }
+            });
+        }
+    });
+    address
 }

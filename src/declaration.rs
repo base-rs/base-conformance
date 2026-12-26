@@ -107,6 +107,26 @@ impl<F: Feature> Declaration<F> {
         &self,
         cases: &[(&str, CaseBuilder<P>)],
     ) -> Result<(), Reason> {
+        let names: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
+        self.check_names(&names, |index| cases[index].1().metadata().clone())
+    }
+
+    /// Checks the listed verdicts against a suite's built cases, as [`check`](Self::check) does.
+    #[cfg(feature = "runner")]
+    pub(crate) fn check_cases<P: Protocol<Feature = F>>(
+        &self,
+        cases: &[crate::Case<P>],
+    ) -> Result<(), Reason> {
+        let names: Vec<&str> = cases.iter().map(crate::Case::identifier).collect();
+        self.check_names(&names, |index| cases[index].metadata().clone())
+    }
+
+    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, so that only listed cases are built.
+    fn check_names(
+        &self,
+        names: &[&str],
+        metadata: impl Fn(usize) -> Metadata<F>,
+    ) -> Result<(), Reason> {
         let mut problems = Reason::new("the implementation's expectations do not match the suite");
         for (index, entry) in self.expected.iter().enumerate() {
             let case = &entry.case;
@@ -119,9 +139,9 @@ impl<F: Feature> Declaration<F> {
             {
                 problems.push(Reason::new(format!("`{case}` is listed more than once")));
             }
-            match cases.iter().find(|(name, _)| name == case) {
+            match names.iter().position(|name| name == case) {
                 None => problems.push(Reason::new(format!("`{case}` names no case of the suite"))),
-                Some((_, build)) => match self.applicability(build().metadata()) {
+                Some(index) => match self.applicability(&metadata(index)) {
                     Applicability::Applicable => {}
                     Applicability::Unimplemented(reason) | Applicability::NotApplicable(reason) => {
                         problems.push(
@@ -134,8 +154,8 @@ impl<F: Feature> Declaration<F> {
                 },
             }
         }
-        for (index, (name, _)) in cases.iter().enumerate() {
-            if cases[..index].iter().any(|(earlier, _)| earlier == name) {
+        for (index, name) in names.iter().enumerate() {
+            if names[..index].contains(name) {
                 problems.push(Reason::new(format!(
                     "the suite names more than one case `{name}`"
                 )));

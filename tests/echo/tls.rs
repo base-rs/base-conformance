@@ -16,7 +16,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-fn certificate() -> &'static rcgen::CertifiedKey<rcgen::KeyPair> {
+pub fn certificate() -> &'static rcgen::CertifiedKey<rcgen::KeyPair> {
     static CERTIFICATE: OnceLock<rcgen::CertifiedKey<rcgen::KeyPair>> = OnceLock::new();
     CERTIFICATE
         .get_or_init(|| rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap())
@@ -27,11 +27,11 @@ fn certificate() -> &'static rcgen::CertifiedKey<rcgen::KeyPair> {
     deprecated,
     reason = "rustls deprecates ring for lacking post-quantum key exchange, which loopback tests do not need"
 )]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn server_configuration() -> Arc<ServerConfig> {
+pub fn server_configuration() -> Arc<ServerConfig> {
     let certificate = certificate();
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         certificate.signing_key.serialize_der(),
@@ -77,7 +77,7 @@ fn serve(notifies: bool) -> SocketAddr {
             ServerConnection::new(server_configuration()).unwrap(),
             stream,
         );
-        tcp::converse(&mut stream, false);
+        tcp::converse(&mut stream, tcp::Behaviour::default());
         if notifies {
             stream.conn.send_close_notify();
             let _ = stream.flush();
@@ -165,4 +165,25 @@ fn runs_a_client_case_over_tls() {
         })
         .into_outcome();
     assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+}
+
+/// Serves every connection over TLS on loopback, each on a thread of its own.
+pub fn serve_each() -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            thread::spawn(move || {
+                let Ok(connection) = ServerConnection::new(server_configuration()) else {
+                    return;
+                };
+                let mut stream = StreamOwned::new(connection, stream);
+                tcp::converse(&mut stream, tcp::Behaviour::default());
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            });
+        }
+    });
+    address
 }

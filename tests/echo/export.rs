@@ -9,7 +9,7 @@ use base_conformance::*;
 use serde_json::{Value as Json, json};
 
 /// A case using every step, alternative and verdict the model has.
-fn every_step() -> Case<Echo> {
+pub fn every_step() -> Case<Echo> {
     let closed = Reason::new("close")
         .with_expected("1000")
         .with_observed("1002")
@@ -52,7 +52,7 @@ fn every_step() -> Case<Echo> {
         ])
 }
 
-fn fallback() -> Case<Echo> {
+pub fn fallback() -> Case<Echo> {
     Case::server("reacts")
         .origin(Origin::upstream("Echo suite", "9.1"))
         .feature(Feature::Upper)

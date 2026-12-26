@@ -27,6 +27,8 @@ pub mod network;
 mod protocol;
 mod reason;
 mod run;
+#[cfg(feature = "runner")]
+pub mod runner;
 mod session;
 mod step;
 mod transcript;

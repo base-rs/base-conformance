@@ -28,9 +28,12 @@ network = []
 tls = ["network", "dep:rustls"]
 # The language-independent export of a suite's cases, through serde.
 export = ["dep:serde"]
+# The runner as a library, from which each wire suite builds its binary: JSON Lines and JUnit reports, `list`, `export`, and the comparison with upstream by origin.
+runner = ["network", "export", "dep:serde_json"]
 
 [dependencies]
 serde = { version = "1", default-features = false, features = ["std"], optional = true }
+serde_json = { version = "1", optional = true }
 rustls = { version = "0.23.46", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]

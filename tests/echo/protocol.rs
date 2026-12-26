@@ -18,6 +18,8 @@ pub enum Feature {
 }
 
 impl base_conformance::Feature for Feature {
+    const ALL: &'static [Self] = &[Self::Upper];
+
     fn name(&self) -> &'static str {
         match self {
             Self::Upper => "upper",

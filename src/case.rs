@@ -21,7 +21,7 @@ use std::sync::Arc;
 /// #     fn observe(&self, _: &mut (), _: &Event<Echo>, _: &Captures) -> Progress { Progress::Pending }
 /// # }
 /// # #[derive(Clone, Copy, Debug, PartialEq, Eq)] enum Feature {}
-/// # impl base_conformance::Feature for Feature { fn name(&self) -> &'static str { match *self {} } }
+/// # impl base_conformance::Feature for Feature { const ALL: &'static [Self] = &[]; fn name(&self) -> &'static str { match *self {} } }
 /// # impl Protocol for Echo {
 /// #     const NAME: &'static str = "echo";
 /// #     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
