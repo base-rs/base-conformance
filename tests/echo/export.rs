@@ -72,7 +72,7 @@ fn cases() -> Vec<Case<Echo>> {
 }
 
 fn export(cases: &[Case<Echo>]) -> Json {
-    serde_json::to_value(Export::new(cases, |_| EchoCodec)).unwrap()
+    serde_json::to_value(Export::new(cases, |_| EchoCodec::default())).unwrap()
 }
 
 #[test]
@@ -91,20 +91,34 @@ fn matches_the_schema() {
     let mut broken = exported.clone();
     broken["cases"][0]["role"] = json!("peer");
     assert!(schemas.validate(&broken, index).is_err());
+    // The URL of the server the server cases' frames are encoded for comes after the counts.
+    let cases = cases();
+    // Given twice, the later replaces the earlier.
+    let served = Export::new(&cases, |_| EchoCodec::default())
+        .server_url("echo://elsewhere/")
+        .server_url("echo://localhost/");
+    let text = serde_json::to_string(&served).unwrap();
+    assert!(
+        text.contains(r#""fallback_count":1,"server_url":"echo://localhost/","cases":["#),
+        "{text}"
+    );
+    if let Err(error) = schemas.validate(&serde_json::from_str(&text).unwrap(), index) {
+        panic!("{error:#}");
+    }
 }
 
 #[test]
 fn is_the_same_from_one_run_to_the_next() {
     assert_eq!(
-        serde_json::to_string(&Export::new(&cases(), |_| EchoCodec)).unwrap(),
-        serde_json::to_string(&Export::new(&cases(), |_| EchoCodec)).unwrap()
+        serde_json::to_string(&Export::new(&cases(), |_| EchoCodec::default())).unwrap(),
+        serde_json::to_string(&Export::new(&cases(), |_| EchoCodec::default())).unwrap()
     );
 }
 
 #[test]
 fn counts_the_cases_and_fallback_cases() {
     let cases = cases();
-    let export = Export::new(&cases, |_| EchoCodec);
+    let export = Export::new(&cases, |_| EchoCodec::default());
     assert_eq!((export.case_count(), export.fallback_count()), (8, 1));
     assert_eq!(
         format!("{export:?}"),

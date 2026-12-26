@@ -41,6 +41,9 @@ pub enum Frame {
     Line(&'static str),
     /// A line of `x`, as long as the integer.
     Filler(Integer),
+    /// A line of the authority and request target of the server's URL, separated by a space, which only a codec for a connection to a server has.
+    #[cfg_attr(not(feature = "network"), allow(dead_code))]
+    Target,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -232,6 +235,10 @@ pub fn encode(frame: &Frame, captures: &Captures, output: &mut Vec<u8>) -> Resul
             let length = captures.integer(length)?;
             output.extend(std::iter::repeat_n(b'x', length as usize));
         }
+        Frame::Target => {
+            return Err(Reason::new("the server's URL")
+                .with_expected("a codec for a connection to a server"));
+        }
     }
     output.push(b'\n');
     Ok(())
@@ -246,9 +253,12 @@ pub fn decode(input: &[u8]) -> Option<(Observation, usize)> {
     ))
 }
 
-/// The reference model at the wire, for the wire driver and export.
+/// The reference model at the wire, for the wire driver and export, with the line [`Frame::Target`] sends to a server.
 #[cfg_attr(not(any(feature = "network", feature = "export")), allow(dead_code))]
-pub struct EchoCodec;
+#[derive(Default)]
+pub struct EchoCodec {
+    pub target: Option<String>,
+}
 
 impl base_conformance::Encoder<Echo> for EchoCodec {
     fn encode(
@@ -257,7 +267,14 @@ impl base_conformance::Encoder<Echo> for EchoCodec {
         captures: &Captures,
         output: &mut Vec<u8>,
     ) -> Result<(), Reason> {
-        encode(frame, captures, output)
+        match (frame, &self.target) {
+            (Frame::Target, Some(target)) => {
+                output.extend_from_slice(target.as_bytes());
+                output.push(b'\n');
+                Ok(())
+            }
+            _ => encode(frame, captures, output),
+        }
     }
 }
 
@@ -276,8 +293,27 @@ impl base_conformance::network::Codec<Echo> for EchoCodec {
 impl base_conformance::network::WireProtocol for Echo {
     type Codec = EchoCodec;
 
-    fn codec(_role: Role) -> EchoCodec {
-        EchoCodec
+    const SCHEMES: &'static [base_conformance::network::Scheme] = &[
+        base_conformance::network::Scheme {
+            name: "echo",
+            port: 7,
+            tls: false,
+        },
+        base_conformance::network::Scheme {
+            name: "echos",
+            port: 7,
+            tls: true,
+        },
+    ];
+
+    fn server_codec(url: &base_conformance::network::ServerUrl) -> EchoCodec {
+        EchoCodec {
+            target: Some(format!("{} {}", url.authority(), url.request_target())),
+        }
+    }
+
+    fn client_codec() -> EchoCodec {
+        EchoCodec::default()
     }
 
     fn client_url(

@@ -9,7 +9,13 @@ use base_conformance::runner::{ClientOutput, Runner, UpstreamVerdict};
 use base_conformance::*;
 use serde_json::Value as Json;
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
+
+/// The URL of the echo server at `address`.
+fn url(address: SocketAddr) -> String {
+    format!("echo://{address}/")
+}
 
 /// A client case for a feature the client does not declare, which the runner does not start the client for.
 fn pings_in_upper_case() -> Case<Echo> {
@@ -184,7 +190,7 @@ fn record<'a>(records: &'a [Json], case: &str) -> &'a Json {
 #[test]
 fn runs_a_server_and_writes_the_report() {
     let files = directory("server");
-    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let address = url(tcp::serve_each(Behaviour::default()));
     let (report, junit, transcripts) = (
         path(&files, "report.jsonl"),
         path(&files, "report.xml"),
@@ -204,15 +210,15 @@ fn runs_a_server_and_writes_the_report() {
         &transcripts,
     ]);
     assert_eq!(result, Ok(true), "{summary}");
-    assert!(summary.starts_with("echo: 7 cases against a server\npass: 5, non-strict: 0, informational: 1, unimplemented: 0, fail: 0, not applicable: 1\n0 unexpected\n"), "{summary}");
+    assert!(summary.starts_with(&format!("echo: 7 cases against the server at {address}\npass: 5, non-strict: 0, informational: 1, unimplemented: 0, fail: 0, not applicable: 1\n0 unexpected\n")), "{summary}");
     let records = records(&report);
     assert_eq!(records.len(), 8);
     let header = &records[0];
     assert_eq!(header["record"], "run");
-    assert_eq!(header["version"], 1);
+    assert_eq!(header["version"], 2);
     assert_eq!(
         header["target"],
-        serde_json::json!({"role": "server", "address": address})
+        serde_json::json!({"role": "server", "url": address, "addresses": [address.trim_start_matches("echo://").trim_end_matches('/')]})
     );
     assert_eq!(
         (&header["tls"], &header["features"], &header["partial"]),
@@ -254,7 +260,7 @@ fn runs_a_server_and_writes_the_report() {
     assert_eq!(declined["duration_seconds"], Json::Null);
     let junit = std::fs::read_to_string(&junit).unwrap();
     assert!(
-        junit.contains("<testsuite name=\"echo\" tests=\"7\" failures=\"0\" skipped=\"1\">"),
+        junit.contains(&format!("<testsuite name=\"echo\" tests=\"7\" failures=\"0\" skipped=\"1\">\n    <properties>\n      <property name=\"url\" value=\"{address}\"/>\n    </properties>\n")),
         "{junit}"
     );
     assert!(
@@ -269,11 +275,10 @@ fn reports_unimplemented_cases_without_running_them() {
     let files = directory("unimplemented");
     let report = path(&files, "report.jsonl");
     let junit = path(&files, "report.xml");
-    let address = tcp::serve_each(Behaviour {
+    let address = url(tcp::serve_each(Behaviour {
         declines_upper: true,
         ..Behaviour::default()
-    })
-    .to_string();
+    }));
     let (result, summary) = execute(&[
         "run", "--server", &address, "--report", &report, "--junit", &junit,
     ]);
@@ -301,11 +306,10 @@ fn reports_unimplemented_cases_without_running_them() {
 fn fails_an_unexpected_verdict_and_marks_a_filtered_run_partial() {
     let files = directory("unexpected");
     let (report, junit) = (path(&files, "report.jsonl"), path(&files, "report.xml"));
-    let address = tcp::serve_each(Behaviour {
+    let address = url(tcp::serve_each(Behaviour {
         truncates: true,
         ..Behaviour::default()
-    })
-    .to_string();
+    }));
     let (result, summary) = execute(&[
         "run",
         "--server",
@@ -319,7 +323,7 @@ fn fails_an_unexpected_verdict_and_marks_a_filtered_run_partial() {
     ]);
     assert_eq!(result, Ok(false));
     assert!(
-        summary.starts_with("echo: 1 case against a server\n"),
+        summary.starts_with(&format!("echo: 1 case against the server at {address}\n")),
         "{summary}"
     );
     assert!(summary.contains("\n1 unexpected\n\nechoes_a_line: verdict fail, not listed in the implementation's expectations\n"), "{summary}");
@@ -351,11 +355,10 @@ fn reads_the_expected_verdicts() {
     let files = directory("expected");
     let (report, expectations) = (path(&files, "report.jsonl"), path(&files, "expect.json"));
     std::fs::write(&expectations, r#"{"server": {"echoes_a_line": {"failing": "truncates its replies"}, "answers_size": {"non_strict": "not run"}}}"#).unwrap();
-    let address = tcp::serve_each(Behaviour {
+    let address = url(tcp::serve_each(Behaviour {
         truncates: true,
         ..Behaviour::default()
-    })
-    .to_string();
+    }));
     let (result, summary) = execute(&[
         "run",
         "--server",
@@ -377,7 +380,7 @@ fn reads_the_expected_verdicts() {
 #[test]
 fn refuses_expectations_that_are_not_well_formed() {
     let files = directory("expectations");
-    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let address = url(tcp::serve_each(Behaviour::default()));
     let refusal = |name: &str, contents: Option<&str>| {
         let expectations = path(&files, name);
         if let Some(contents) = contents {
@@ -500,18 +503,31 @@ fn refuses_arguments_it_does_not_accept() {
     assert_eq!(error(&["frobnicate"]), usage);
     assert_eq!(
         error(&["run"]),
-        "the target: expected either `--server HOST:PORT`, a server under test, or `-- COMMAND...`, a client under test"
+        "the target: expected either `--server URL`, a server under test, or `-- COMMAND...`, a client under test"
     );
     assert_eq!(
-        error(&["run", "--server", "127.0.0.1:1", "--", "client"]),
+        error(&["run", "--server", "echo://127.0.0.1:1/", "--", "client"]),
         error(&["run"])
     );
     assert_eq!(error(&["run", "--"]), error(&["run"]));
     assert_eq!(error(&["run", "--server"]), "`--server` needs a value");
-    assert!(error(&["run", "--server", "nowhere"]).starts_with("`--server nowhere`: observed "));
-    assert!(error(&["run", "banana"]).starts_with(
-        "unexpected argument `banana`: expected run (--server HOST:PORT | -- COMMAND...)"
-    ));
+    // A server is named by a URL of the protocol's schemes, not by `HOST:PORT`.
+    assert_eq!(
+        error(&["run", "--server", "127.0.0.1:9001"]),
+        "the URL `127.0.0.1:9001`: expected `SCHEME://HOST[:PORT][PATH][?QUERY]`, of the scheme `echo` or `echos`, observed no `://`"
+    );
+    assert_eq!(
+        error(&["run", "--server", "ws://127.0.0.1:9001/"]),
+        "the URL `ws://127.0.0.1:9001/`: expected the scheme `echo` or `echos`, observed `ws`"
+    );
+    assert!(
+        error(&["run", "--server", "echo://nowhere.invalid/"])
+            .starts_with("resolving the host `nowhere.invalid`: observed ")
+    );
+    assert!(
+        error(&["run", "banana"])
+            .starts_with("unexpected argument `banana`: expected run (--server URL")
+    );
     assert!(
         error(&["run", "--bogus", "x"]).starts_with("unknown option `--bogus`: expected run (")
     );
@@ -569,8 +585,13 @@ fn refuses_arguments_it_does_not_accept() {
         "`--report` is given more than once: observed b"
     );
     assert_eq!(
-        error(&["run", "--server=127.0.0.1:1", "--server", "127.0.0.1:2"]),
-        "`--server` is given more than once: observed 127.0.0.1:2"
+        error(&[
+            "run",
+            "--server=echo://127.0.0.1:1/",
+            "--server",
+            "echo://127.0.0.1:2/"
+        ]),
+        "`--server` is given more than once: observed echo://127.0.0.1:2/"
     );
     #[cfg(not(feature = "tls"))]
     assert!(!error(&["run", "banana"]).contains("--tls"));
@@ -587,7 +608,7 @@ fn refuses_arguments_it_does_not_accept() {
 #[test]
 fn fails_when_it_cannot_write() {
     let files = directory("unwritable");
-    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let address = url(tcp::serve_each(Behaviour::default()));
     let missing = path(&files, "missing/report.jsonl");
     assert!(
         error(&[
@@ -674,15 +695,23 @@ const CLIENT: &str = "a=${1#*://}; a=${a%%/*}; exec 3<>/dev/tcp/${a%:*}/${a##*:}
 fn runs_a_client_once_per_case_with_the_case_url() {
     let files = directory("client");
     let report = path(&files, "report.jsonl");
+    let junit = path(&files, "report.xml");
     let (result, summary) = execute(&[
-        "run", "--report", &report, "--", "bash", "-c", CLIENT, "bash",
+        "run", "--report", &report, "--junit", &junit, "--", "bash", "-c", CLIENT, "bash",
     ]);
     assert_eq!(result, Ok(true), "{summary}");
+    assert!(
+        summary.starts_with("echo: 2 cases against a client\n"),
+        "{summary}"
+    );
     let records = records(&report);
     assert_eq!(
         records[0]["target"],
         serde_json::json!({"role": "client", "command": ["bash", "-c", CLIENT, "bash"]})
     );
+    // A client has no URL to record.
+    let junit = std::fs::read_to_string(&junit).unwrap();
+    assert!(!junit.contains("<properties>"), "{junit}");
     assert_eq!(record(&records, "pings")["verdict"]["kind"], "pass");
     assert_eq!(
         record(&records, "pings_in_upper_case")["verdict"]["kind"],
@@ -879,6 +908,7 @@ fn lists_and_exports_the_cases() {
             crate::export::fallback(),
             crate::suite::cases::upper_case(),
             crate::suite::cases::echoes_a_line(),
+            Case::server("targets").steps([send(Frame::Target)]),
         ]
     };
     let lister = Runner::new(listing_cases);
@@ -900,7 +930,7 @@ fn lists_and_exports_the_cases() {
         "{listing}"
     );
     assert!(
-        listing.ends_with("\n4 cases, 1 written as a function over the session\n"),
+        listing.ends_with("\n5 cases, 1 written as a function over the session\n"),
         "{listing}"
     );
     let (result, export) = execute_with(&lister, &["export"]);
@@ -908,7 +938,13 @@ fn lists_and_exports_the_cases() {
     let export: Json = serde_json::from_str(&export).unwrap();
     assert_eq!(
         (&export["case_count"], &export["fallback_count"]),
-        (&serde_json::json!(4), &serde_json::json!(1))
+        (&serde_json::json!(5), &serde_json::json!(1))
+    );
+    // A server case's frames are encoded for a server at `localhost` under the protocol's first scheme, as the export records.
+    assert_eq!(export["server_url"], "echo://localhost/");
+    assert_eq!(
+        export["cases"][4]["steps"][0]["payloads"][0]["bytes"],
+        "6c6f63616c686f7374202f0a"
     );
 }
 
@@ -916,7 +952,7 @@ fn lists_and_exports_the_cases() {
 fn compares_with_upstream_by_origin() {
     let files = directory("compare");
     let report = path(&files, "report.jsonl");
-    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let address = url(tcp::serve_each(Behaviour::default()));
     assert_eq!(
         execute(&[
             "run",
@@ -994,7 +1030,7 @@ fn compares_with_upstream_by_origin() {
         ]),
         "upstream's report: observed 4.1"
     );
-    let header = r#"{"record": "run", "version": 1, "suite": "echo", "target": {"role": "server", "address": "x"}, "partial": false}"#;
+    let header = r#"{"record": "run", "version": 2, "suite": "echo", "target": {"role": "server", "url": "echo://x/", "addresses": ["127.0.0.1:7"]}, "partial": false}"#;
     let garbled = upstream("garbled.jsonl", &format!("{header}\n{{\n"));
     assert!(
         error(&["compare", "Echo suite", &garbled, &missing])
@@ -1031,7 +1067,7 @@ fn compares_with_upstream_by_origin() {
         error(&["compare", "Echo suite", &unknown, &missing]),
         "report line 2: expected a verdict, observed great"
     );
-    let expected = "the report's header: expected a `run` record of the suite `echo`, version 1, against a server or a client";
+    let expected = "the report's header: expected a `run` record of the suite `echo`, version 2, against a server or a client";
     assert_eq!(
         error(&[
             "compare",
@@ -1045,15 +1081,15 @@ fn compares_with_upstream_by_origin() {
         ("headless.jsonl", r#"{"record": "case"}"#),
         (
             "targetless.jsonl",
-            r#"{"record": "run", "version": 1, "suite": "echo"}"#,
+            r#"{"record": "run", "version": 2, "suite": "echo"}"#,
         ),
         (
             "other.jsonl",
-            r#"{"record": "run", "version": 1, "suite": "Other", "target": {"role": "client"}}"#,
+            r#"{"record": "run", "version": 2, "suite": "Other", "target": {"role": "client"}}"#,
         ),
         (
-            "later.jsonl",
-            r#"{"record": "run", "version": 2, "suite": "echo", "target": {"role": "server"}}"#,
+            "earlier.jsonl",
+            r#"{"record": "run", "version": 1, "suite": "echo", "target": {"role": "server"}}"#,
         ),
     ] {
         assert!(
@@ -1108,7 +1144,7 @@ fn compares_every_case_ported_from_an_upstream_case() {
     let ported = Runner::new(ported_cases)
         .upstream("Echo suite", read_upstream)
         .upstream_accepts("Echo suite", accepts);
-    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let address = url(tcp::serve_each(Behaviour::default()));
     // Without upper declared, the case ported from 9.1 is unimplemented.
     assert_eq!(
         execute_with(&ported, &["run", "--server", &address, "--report", &report]).0,
@@ -1191,11 +1227,10 @@ fn names_a_case_by_its_role_and_identifier() {
         r#"{"server": {"echoes_a_line": {"failing": "truncates its replies"}}, "client": {}}"#,
     )
     .unwrap();
-    let address = tcp::serve_each(Behaviour {
+    let address = url(tcp::serve_each(Behaviour {
         truncates: true,
         ..Behaviour::default()
-    })
-    .to_string();
+    }));
     let (result, summary) = execute_with(
         &runner,
         &[
@@ -1214,7 +1249,7 @@ fn names_a_case_by_its_role_and_identifier() {
     );
     assert_eq!(result, Ok(true), "{summary}");
     assert!(
-        summary.starts_with("echo: 1 case against a server\n"),
+        summary.starts_with(&format!("echo: 1 case against the server at {address}\n")),
         "{summary}"
     );
     let server = records(&report);
@@ -1309,7 +1344,7 @@ fn names_a_case_by_its_role_and_identifier() {
         ]
     });
     assert_eq!(
-        execute_with(&twice, &["run", "--server", "127.0.0.1:1"])
+        execute_with(&twice, &["run", "--server", "echo://127.0.0.1:1/"])
             .0
             .unwrap_err()
             .to_string(),
@@ -1327,7 +1362,7 @@ fn refuses_identifiers_that_cannot_name_a_test() {
         ]
     });
     assert_eq!(
-        execute_with(&unnamed, &["run", "--server", "127.0.0.1:1"])
+        execute_with(&unnamed, &["run", "--server", "echo://127.0.0.1:1/"])
             .0
             .unwrap_err()
             .to_string(),
@@ -1347,7 +1382,7 @@ fn fails_a_case_that_panics_and_runs_the_rest() {
     let files = directory("panics");
     let report = path(&files, "report.jsonl");
     let panicking = Runner::new(|| vec![panics(), crate::suite::cases::echoes_a_line()]);
-    let address = tcp::serve_each(Behaviour::default()).to_string();
+    let address = url(tcp::serve_each(Behaviour::default()));
     let (result, summary) = execute_with(
         &panicking,
         &["run", "--server", &address, "--report", &report],
@@ -1407,42 +1442,51 @@ mod tls {
     #[test]
     fn runs_a_server_over_tls() {
         let (files, certificate, report) = files("tls-server");
-        let address = serve_each().to_string();
-        let (result, summary) = execute(&[
-            "run",
-            "--server",
-            &address,
-            "--tls",
-            "--trust-root",
+        let (address, names) = serve_each();
+        let at = |host: &str| format!("echos://{host}:{}/", address.port());
+        let run = |url: &str, trust_root: &str, options: &[&str]| {
+            execute(
+                &[
+                    &[
+                        "run",
+                        "--server",
+                        url,
+                        "--trust-root",
+                        trust_root,
+                        "--case",
+                        "echoes_a_line",
+                        "--report",
+                        &report,
+                    ],
+                    options,
+                ]
+                .concat(),
+            )
+        };
+        // The scheme says the server speaks TLS, and `--server-name` gives the name to verify and indicate.
+        let (result, summary) = run(
+            &at("127.0.0.1"),
             &certificate,
-            "--server-name",
-            "localhost",
-            "--alpn",
-            "echo",
-            "--case",
-            "echoes_a_line",
-            "--report",
-            &report,
-        ]);
+            &["--server-name", "localhost", "--alpn", "echo"],
+        );
         assert_eq!(result, Ok(true), "{summary}");
-        assert_eq!(records(&report)[0]["tls"], true);
-        // Named by its host, the server is checked against that name, as h2spec checks it.
-        let port = address.rsplit_once(':').unwrap().1;
-        let named = format!("localhost:{port}");
-        let (result, summary) = execute(&[
-            "run",
-            "--server",
-            &named,
-            "--tls",
-            "--trust-root",
-            &certificate,
-            "--case",
-            "echoes_a_line",
-            "--report",
-            &report,
-        ]);
+        assert_eq!(names.recv().unwrap().as_deref(), Some("localhost"));
+        let header = &records(&report)[0];
+        assert_eq!(header["tls"], true);
+        assert_eq!(
+            header["target"],
+            serde_json::json!({"role": "server", "url": at("127.0.0.1"), "addresses": [address.to_string()]})
+        );
+        // Named by its host, the server is verified as that name, which is indicated, as h2spec does.
+        let (result, summary) = run(&at("localhost"), &certificate, &[]);
         assert_eq!(result, Ok(true), "{summary}");
-        assert_eq!(records(&report)[0]["target"]["address"], named);
+        assert_eq!(names.recv().unwrap().as_deref(), Some("localhost"));
+        // Named by its address, the server is verified as that address, and no name is indicated, as RFC 6066 §3 says, so a certificate for `localhost` alone is refused.
+        let (result, _) = run(&at("127.0.0.1"), &certificate, &[]);
+        assert_eq!(result, Ok(false));
+        assert_eq!(names.recv().unwrap(), None);
+        let reason = records(&report)[1]["verdict"]["reason"].to_string();
+        assert!(reason.contains("the TLS handshake"), "{reason}");
         let other = path(&files, "other.pem");
         std::fs::write(
             &other,
@@ -1452,23 +1496,106 @@ mod tls {
                 .pem(),
         )
         .unwrap();
-        let untrusted = execute(&[
-            "run",
-            "--server",
-            &address,
-            "--tls",
-            "--trust-root",
-            &other,
-            "--server-name",
-            "localhost",
-            "--case",
-            "echoes_a_line",
-            "--report",
-            &report,
-        ]);
+        let untrusted = run(&at("localhost"), &other, &[]);
         assert_eq!(untrusted.0, Ok(false));
         let reason = records(&report)[1]["verdict"]["reason"].to_string();
         assert!(reason.contains("the TLS handshake"), "{reason}");
+    }
+
+    #[test]
+    fn refuses_options_of_tls_for_a_target_without_it() {
+        let (_, certificate, report) = files("tls-without");
+        assert_eq!(
+            error(&[
+                "run",
+                "--server",
+                "echos://127.0.0.1:1/",
+                "--tls",
+                "--report",
+                &report
+            ]),
+            "`--tls` with `--server`: expected the server's URL alone, whose scheme says whether it speaks TLS"
+        );
+        let without = |option: &str| {
+            format!(
+                "`{option}`: expected a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`"
+            )
+        };
+        for option in ["--server-name", "--trust-root", "--alpn"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    "--server",
+                    "echo://127.0.0.1:1/",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report
+                ]),
+                without(option)
+            );
+        }
+        for option in ["--certificate", "--key"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report,
+                    "--",
+                    "client"
+                ]),
+                without(option)
+            );
+        }
+        // An option of the other role says so first, whether the target speaks TLS or not.
+        assert_eq!(
+            error(&[
+                "run",
+                "--server",
+                "echo://127.0.0.1:1/",
+                "--certificate",
+                &certificate,
+                "--report",
+                &report
+            ]),
+            "`--certificate`: expected a client under test, for which it is given"
+        );
+        // Nor are a role's options of TLS given to the other.
+        for option in ["--certificate", "--key"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    "--server",
+                    "echos://127.0.0.1:1/",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report
+                ]),
+                format!("`{option}`: expected a client under test, for which it is given")
+            );
+        }
+        for option in ["--server-name", "--trust-root"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    "--tls",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report,
+                    "--",
+                    "client"
+                ]),
+                format!("`{option}`: expected a server under test, for which it is given")
+            );
+        }
+        assert_eq!(
+            error(&["run", "--alpn", "echo", "--report", &report, "--", "client"]),
+            "`--alpn`: expected a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`"
+        );
     }
 
     #[test]
@@ -1537,8 +1664,7 @@ mod tls {
                     &[
                         "run",
                         "--server",
-                        "127.0.0.1:1",
-                        "--tls",
+                        "echos://127.0.0.1:1/",
                         "--report",
                         &report,
                     ],
@@ -1598,8 +1724,7 @@ mod tls {
                 &[
                     "run",
                     "--server",
-                    "127.0.0.1:1",
-                    "--tls",
+                    "echos://127.0.0.1:1/",
                     "--report",
                     &report
                 ]
@@ -1626,8 +1751,7 @@ mod tls {
             refused(&[
                 "run",
                 "--server",
-                "127.0.0.1:1",
-                "--tls",
+                "echos://127.0.0.1:1/",
                 "--trust-root",
                 &certificate,
                 "--report",

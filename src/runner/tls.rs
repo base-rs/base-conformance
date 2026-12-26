@@ -4,8 +4,8 @@
 //! The runner's TLS, from its configuration and the suite's cryptographic provider: a trust root and server name for a server under test, a certificate and key for a client under test, and ALPN for both.
 
 use super::configuration::{Configuration, Target};
-use crate::Reason;
 use crate::network::{TlsClient, TlsServer};
+use crate::{Reason, Role};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -37,6 +37,42 @@ impl Tls {
         configuration: &Configuration,
         provider: Option<&Arc<CryptoProvider>>,
     ) -> Result<Self, Reason> {
+        // An option of TLS given to a target without it, such as a server's URL whose scheme has no TLS, or given for the other role, is a mistake.
+        let role = match configuration.target {
+            Target::Server { .. } => Role::Server,
+            Target::Client(_) => Role::Client,
+        };
+        let options = [
+            (
+                "--server-name",
+                configuration.server_name.is_some(),
+                Some(Role::Server),
+            ),
+            (
+                "--trust-root",
+                configuration.trust_root.is_some(),
+                Some(Role::Server),
+            ),
+            (
+                "--certificate",
+                configuration.certificate.is_some(),
+                Some(Role::Client),
+            ),
+            ("--key", configuration.key.is_some(), Some(Role::Client)),
+            ("--alpn", !configuration.alpn.is_empty(), None),
+        ];
+        // The role is checked first, since a target of the other role cannot use the option with TLS either.
+        for (option, given, of) in options {
+            if let Some(of) = of.filter(|&of| given && of != role) {
+                return Err(Reason::new(format!("`{option}`"))
+                    .with_expected(format!("a {of} under test, for which it is given")));
+            }
+            if given && !configuration.tls {
+                return Err(Reason::new(format!("`{option}`")).with_expected(
+                    "a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`",
+                ));
+            }
+        }
         if !configuration.tls {
             return Ok(Self::default());
         }
@@ -51,7 +87,7 @@ impl Tls {
             .map(|protocol| protocol.as_bytes().to_vec())
             .collect();
         match &configuration.target {
-            Target::Server { host, .. } => {
+            Target::Server { url, .. } => {
                 // The runner has no roots of its own to trust: a server under test is trusted as the run says.
                 let path = configuration.trust_root.as_ref().ok_or_else(|| {
                     Reason::new("TLS for a server under test")
@@ -66,10 +102,11 @@ impl Tls {
                             .with_observed("none"),
                     );
                 }
+                // The server is verified as the URL's host, unless `--server-name` gives another name, and rustls indicates only a name, not an address, as RFC 6066 §3 says.
                 let name = configuration
                     .server_name
                     .clone()
-                    .unwrap_or_else(|| host.clone());
+                    .unwrap_or_else(|| url.host().to_owned());
                 let name = ServerName::try_from(name.clone())
                     .map_err(failure(format!("the server name `{name}`")))?;
                 let mut client = ClientConfig::builder_with_provider(Arc::clone(provider))

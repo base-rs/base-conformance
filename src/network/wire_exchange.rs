@@ -2,11 +2,11 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::pieces::Pieces;
-use super::{Codec, ServerTarget, WireProtocol, failure};
+use super::{Codec, ServerTarget, ServerUrl, WireProtocol, failure};
 use crate::counted::Counted;
 use crate::{
-    Captures, Closure, Deadline, Encoder, Event, Exchange, Payload, Reason, Record, Role,
-    SendError, Transcript, Transmission,
+    Captures, Closure, Deadline, Encoder, Event, Exchange, Payload, Reason, Record, SendError,
+    Transcript, Transmission,
 };
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -23,6 +23,13 @@ const READ_SIZE: usize = 64 * 1024;
 
 /// The size of what the implementation sends that the peer holds undecoded, after which it stops reading, so that an implementation which sends without end cannot exhaust its memory: a write then fails once the implementation stops reading too, and an expectation once its time is up. The transcript holds a copy of what is read.
 const BUFFER_LIMIT: usize = 64 * 1024 * 1024;
+
+/// What a server named by a scheme of TLS is expected to be reached with.
+#[cfg(feature = "tls")]
+const TLS: &str = "TLS, given by `ServerTarget::tls`";
+/// What a server named by a scheme of TLS is expected to be reached with.
+#[cfg(not(feature = "tls"))]
+const TLS: &str = "TLS, by a peer built with the `tls` feature";
 
 /// How long the peer sleeps between attempts to accept the client under test.
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
@@ -47,7 +54,8 @@ pub(super) struct WireExchange<P: WireProtocol> {
 
 /// How the exchange opens its connection, when the case connects.
 enum Connector {
-    Connect(ServerTarget),
+    /// The server at `target`, named by its URL.
+    Connect(Box<ServerTarget>),
     Accept {
         listener: TcpListener,
         #[cfg(feature = "tls")]
@@ -58,11 +66,11 @@ enum Connector {
 }
 
 impl<P: WireProtocol> WireExchange<P> {
-    fn new(connector: Connector, role: Role, reports: Option<Receiver<P::Report>>) -> Self {
+    fn new(connector: Connector, codec: P::Codec, reports: Option<Receiver<P::Report>>) -> Self {
         Self {
             connector: Some(connector),
             stream: None,
-            codec: P::codec(role),
+            codec,
             buffer: Vec::new(),
             consumed: 0,
             closed: None,
@@ -71,9 +79,25 @@ impl<P: WireProtocol> WireExchange<P> {
         }
     }
 
-    /// The peer's side of a connection it opens to the server under test at `target`.
-    pub(super) fn connecting(target: ServerTarget) -> Self {
-        Self::new(Connector::Connect(target), Role::Server, None)
+    /// The peer's side of a connection it opens to the server under test at `target`, with the codec for the URL naming it, which for a server named by its address alone is the address under the protocol's first scheme that speaks TLS as the target does, or else its first scheme, which then fails the case on connecting.
+    pub(super) fn connecting(mut target: ServerTarget) -> Self {
+        const {
+            assert!(
+                !P::SCHEMES.is_empty(),
+                "a protocol tested at the wire has a scheme for its servers' URLs"
+            )
+        };
+        #[cfg(feature = "tls")]
+        let tls = target.tls.is_some();
+        #[cfg(not(feature = "tls"))]
+        let tls = false;
+        let url = target
+            .url
+            .take()
+            .unwrap_or_else(|| ServerUrl::of_address(target.address(), tls, P::SCHEMES));
+        let codec = P::server_codec(&url);
+        target.url = Some(url);
+        Self::new(Connector::Connect(Box::new(target)), codec, None)
     }
 
     /// The peer's side of a connection it accepts from the client under test, giving up once the client has finished without connecting, or after `time_limit`, with the client's report from `reports`.
@@ -91,12 +115,31 @@ impl<P: WireProtocol> WireExchange<P> {
             client_finished,
             time_limit,
         };
-        Self::new(connector, Role::Client, Some(reports))
+        Self::new(connector, P::client_codec(), Some(reports))
     }
 
     fn open(connector: Connector) -> Result<Box<dyn Transport>, Reason> {
         match connector {
             Connector::Connect(target) => {
+                let url = target
+                    .url
+                    .as_ref()
+                    .expect("a server is named once its exchange is made");
+                let scheme = url.scheme();
+                #[cfg(feature = "tls")]
+                let tls = target.tls.is_some();
+                #[cfg(not(feature = "tls"))]
+                let tls = false;
+                if scheme.tls != tls {
+                    let (expected, observed) = if scheme.tls {
+                        (TLS, "none")
+                    } else {
+                        ("no TLS", "TLS")
+                    };
+                    return Err(Reason::new(format!("connecting to {url}"))
+                        .with_expected(format!("{expected}, as the scheme `{}` says", scheme.name))
+                        .with_observed(observed));
+                }
                 let addresses = target.addresses();
                 let connected = addresses[1..].iter().fold(
                     TcpStream::connect_timeout(&addresses[0], P::TIMEOUT),
@@ -107,7 +150,10 @@ impl<P: WireProtocol> WireExchange<P> {
                 let names: Vec<String> = addresses.iter().map(ToString::to_string).collect();
                 let stream = connected
                     .and_then(|stream| configure(stream, P::TIMEOUT))
-                    .map_err(failure(format!("connecting to {}", names.join(" or "))))?;
+                    .map_err(failure(format!(
+                        "connecting to {url} at {}",
+                        names.join(" or ")
+                    )))?;
                 #[cfg(feature = "tls")]
                 if let Some(tls) = target.tls {
                     return tls.connect(stream, P::TIMEOUT);

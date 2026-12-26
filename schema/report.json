@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/report.json",
-  "title": "base-conformance runner report record, version 1",
+  "title": "base-conformance runner report record, version 2",
   "description": "One line of a suite runner's JSON Lines report: the first line is the run's record, and each later line is one case's record.",
   "oneOf": [
     { "$ref": "#/$defs/run" },
@@ -14,17 +14,18 @@
       "additionalProperties": false,
       "properties": {
         "record": { "const": "run" },
-        "version": { "const": 1 },
+        "version": { "const": 2 },
         "suite": { "type": "string", "description": "The suite's name, such as `websocket`." },
         "target": {
           "oneOf": [
             {
               "type": "object",
-              "required": ["role", "address"],
+              "required": ["role", "url", "addresses"],
               "additionalProperties": false,
               "properties": {
                 "role": { "const": "server" },
-                "address": { "type": "string", "description": "The address the server under test was reached at." }
+                "url": { "type": "string", "description": "The URL naming the server under test, as the peer read it: its scheme in lower case, its authority, without the scheme's default port, and its request target, such as `ws://localhost:9001/`." },
+                "addresses": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The addresses the URL's host resolved to, which the peer tried in order for each case." }
               }
             },
             {
@@ -38,7 +39,7 @@
             }
           ]
         },
-        "tls": { "type": "boolean" },
+        "tls": { "type": "boolean", "description": "Whether the target speaks TLS: a server as its URL's scheme says, and a client as `--tls` does." },
         "features": { "type": "array", "items": { "type": "string" }, "description": "The features the implementation declared." },
         "partial": { "type": "boolean", "description": "Whether only the cases named by `--case` ran, in which case the report is not evidence." },
         "cases": { "type": "array", "items": { "type": "string" }, "description": "The cases named by `--case`." }
