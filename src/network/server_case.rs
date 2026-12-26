@@ -31,11 +31,7 @@ impl<P: WireProtocol> ServerCase<P> {
 
     /// Runs the case against the server at `target`, on the calling thread, with the suite's codec for the target's URL. A server given by its address alone is named by the address under the protocol's first scheme that speaks TLS as the target does, and requested at `/`.
     ///
-    /// The case fails when the target's TLS is not what its URL's scheme says.
-    ///
-    /// # Panics
-    ///
-    /// When the server is given by its address alone and the protocol has no such scheme.
+    /// The case fails when the target's TLS is not what its URL's scheme says, as it does for a server given by its address alone when the protocol has no such scheme.
     pub fn run(self, target: impl Into<ServerTarget>) -> Completed<P> {
         self.run.run(&mut WireExchange::connecting(target.into()))
     }

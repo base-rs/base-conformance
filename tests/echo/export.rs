@@ -93,7 +93,10 @@ fn matches_the_schema() {
     assert!(schemas.validate(&broken, index).is_err());
     // The URL of the server the server cases' frames are encoded for comes after the counts.
     let cases = cases();
-    let served = Export::new(&cases, |_| EchoCodec::default()).server_url("echo://localhost/");
+    // Given twice, the later replaces the earlier.
+    let served = Export::new(&cases, |_| EchoCodec::default())
+        .server_url("echo://elsewhere/")
+        .server_url("echo://localhost/");
     let text = serde_json::to_string(&served).unwrap();
     assert!(
         text.contains(r#""fallback_count":1,"server_url":"echo://localhost/","cases":["#),

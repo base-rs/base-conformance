@@ -12,12 +12,12 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-/// A client case for a feature the client does not declare, which the runner does not start the client for.
 /// The URL of the echo server at `address`.
 fn url(address: SocketAddr) -> String {
     format!("echo://{address}/")
 }
 
+/// A client case for a feature the client does not declare, which the runner does not start the client for.
 fn pings_in_upper_case() -> Case<Echo> {
     Case::client("pings_in_upper_case")
         .reference(Section::new("Echo", "5"), Level::Must, "x")
@@ -1536,6 +1536,36 @@ mod tls {
                 format!(
                     "`{option}`: expected a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`"
                 )
+            );
+        }
+        // Nor are a role's options of TLS given to the other.
+        for option in ["--certificate", "--key"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    "--server",
+                    "echos://127.0.0.1:1/",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report
+                ]),
+                format!("`{option}`: expected a client under test, for which it is given")
+            );
+        }
+        for option in ["--server-name", "--trust-root"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    "--tls",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report,
+                    "--",
+                    "client"
+                ]),
+                format!("`{option}`: expected a server under test, for which it is given")
             );
         }
         assert_eq!(

@@ -4,8 +4,8 @@
 //! The runner's TLS, from its configuration and the suite's cryptographic provider: a trust root and server name for a server under test, a certificate and key for a client under test, and ALPN for both.
 
 use super::configuration::{Configuration, Target};
-use crate::Reason;
 use crate::network::{TlsClient, TlsServer};
+use crate::{Reason, Role};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -37,21 +37,43 @@ impl Tls {
         configuration: &Configuration,
         provider: Option<&Arc<CryptoProvider>>,
     ) -> Result<Self, Reason> {
-        if !configuration.tls {
-            // An option of TLS given to a target without it is a mistake, such as a server's URL with the scheme without TLS.
-            let given = [
-                ("--server-name", configuration.server_name.is_some()),
-                ("--trust-root", configuration.trust_root.is_some()),
-                ("--certificate", configuration.certificate.is_some()),
-                ("--key", configuration.key.is_some()),
-                ("--alpn", !configuration.alpn.is_empty()),
-            ];
-            return match given.iter().find(|(_, given)| *given) {
-                Some((option, _)) => Err(Reason::new(format!("`{option}`")).with_expected(
+        // An option of TLS given to a target without it, such as a server's URL whose scheme has no TLS, or given for the other role, is a mistake.
+        let role = match configuration.target {
+            Target::Server { .. } => Role::Server,
+            Target::Client(_) => Role::Client,
+        };
+        let options = [
+            (
+                "--server-name",
+                configuration.server_name.is_some(),
+                Some(Role::Server),
+            ),
+            (
+                "--trust-root",
+                configuration.trust_root.is_some(),
+                Some(Role::Server),
+            ),
+            (
+                "--certificate",
+                configuration.certificate.is_some(),
+                Some(Role::Client),
+            ),
+            ("--key", configuration.key.is_some(), Some(Role::Client)),
+            ("--alpn", !configuration.alpn.is_empty(), None),
+        ];
+        for (option, given, of) in options {
+            if given && !configuration.tls {
+                return Err(Reason::new(format!("`{option}`")).with_expected(
                     "a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`",
-                )),
-                None => Ok(Self::default()),
-            };
+                ));
+            }
+            if let Some(of) = of.filter(|&of| given && of != role) {
+                return Err(Reason::new(format!("`{option}`"))
+                    .with_expected(format!("a {of} under test, for which it is given")));
+            }
+        }
+        if !configuration.tls {
+            return Ok(Self::default());
         }
         let provider = provider.ok_or_else(|| {
             Reason::new("TLS").with_expected(

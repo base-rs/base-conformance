@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 /// The URL naming a server under test: its scheme, which says whether the server speaks TLS, its authority, as the peer sends it in a request's `Host` field or `:authority`, and its request target, the path and query the peer requests.
 ///
-/// It is read as [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.html) defines a URI with an authority, `SCHEME://HOST[:PORT][PATH][?QUERY]`, of one of the protocol's [schemes](super::WireProtocol::SCHEMES), whose name is matched without regard to case. What no server is sent is refused: userinfo, which [RFC 9110 §4.2.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4) forbids an `http` or `https` URI to carry and [RFC 6455 §3](https://www.rfc-editor.org/rfc/rfc6455.html#section-3) does not give a WebSocket URI, and a fragment, which RFC 6455 §3 forbids and no request carries. So is a host that would be misread: one percent-encoded, which the peer would have to decode to resolve, and one ending in a number that is not an IPv4 address in dotted-decimal form, which a resolver may take for one in another form ([RFC 3986 §7.4](https://www.rfc-editor.org/rfc/rfc3986.html#section-7.4)).
+/// It is read as [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.html) defines a URI with an authority, `SCHEME://HOST[:PORT][PATH][?QUERY]`, of one of the protocol's [schemes](super::WireProtocol::SCHEMES), whose name is matched without regard to case. What no server is sent is refused: userinfo, which [RFC 9110 §4.2.4](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4) forbids an `http` or `https` URI to carry and [RFC 6455 §3](https://www.rfc-editor.org/rfc/rfc6455.html#section-3) does not give a WebSocket URI, and a fragment, which RFC 6455 §3 forbids and no request carries. So is an IPv6 address with a zone identifier ([RFC 6874](https://www.rfc-editor.org/rfc/rfc6874.html)), which names an interface of the peer's own host, and a host that would be misread: one percent-encoded, which the peer would have to decode to resolve, and one ending in a number that is not an IPv4 address in dotted-decimal form, which a resolver may take for one in another form ([RFC 3986 §7.4](https://www.rfc-editor.org/rfc/rfc3986.html#section-7.4)).
 ///
 /// The authority is the host as written, with an IPv6 address in its brackets, and the port only when it is not the scheme's default. The request target is the path and query as written, the path `/` when the URL gives none, as both RFCs say.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +121,7 @@ impl ServerUrl {
                         ),
                         _ => refused(
                             "a host of the characters RFC 3986 allows in one",
-                            &format!("`{character}`"),
+                            &format!("`{}`", character.escape_debug()),
                         ),
                     });
                 }
@@ -133,9 +133,10 @@ impl ServerUrl {
                     .unwrap_or_default();
                 let numeric = !last.is_empty()
                     && (last.bytes().all(|byte| byte.is_ascii_digit())
-                        || last
-                            .get(..2)
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x")));
+                        || last.get(..2).is_some_and(|prefix| {
+                            prefix.eq_ignore_ascii_case("0x")
+                                && last[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
+                        }));
                 if numeric && host.parse::<Ipv4Addr>().is_err() {
                     return Err(refused(
                         "an IPv4 address in dotted-decimal form, as a host ending in a number is taken for an address",
@@ -163,7 +164,7 @@ impl ServerUrl {
             if !encoded && !path(character) {
                 return Err(refused(
                     "a path and query of the characters RFC 3986 allows in them, with any other percent-encoded",
-                    &format!("`{character}`"),
+                    &format!("`{}`", character.escape_debug()),
                 ));
             }
         }
@@ -302,6 +303,8 @@ mod tests {
             ("127.0.0.1", "127.0.0.1:9001")
         );
         assert_eq!(parse("ws://localhost./").host(), "localhost.");
+        // A last label is a number only in decimal, or in hexadecimal after `0x`.
+        assert_eq!(parse("ws://foo.0xg/").host(), "foo.0xg");
         assert_eq!(
             parse("ws://a.b-c_d~e!$&'()*+,;=/:@-._~").host(),
             "a.b-c_d~e!$&'()*+,;="
@@ -352,6 +355,14 @@ mod tests {
             "`:` and the port after the brackets, observed `9001`"
         );
         assert_eq!(refusal("ws:///chat"), "a host, observed none");
+        assert_eq!(
+            refusal("ws://[fe80::1%25eth0]/"),
+            "an IPv6 address within the brackets, observed `fe80::1%25eth0`"
+        );
+        assert_eq!(
+            refusal("ws://a\tb/"),
+            "a host of the characters RFC 3986 allows in one, observed `\\t`"
+        );
         assert_eq!(refusal("ws://:9001/"), "a host, observed none");
         assert_eq!(
             refusal("ws://ex%61mple.com/"),
@@ -382,12 +393,12 @@ mod tests {
                 format!("a port from 1 to 65535, observed `{port}`")
             );
         }
-        for character in [" ", "\"", "<", "\\", "{", "é", "%", "%4", "%zz"] {
+        for character in [" ", "\"", "<", "\\", "{", "é", "%", "%4", "%zz", "\r\nX: y"] {
             assert_eq!(
                 refusal(&format!("ws://localhost/a{character}")),
                 format!(
                     "a path and query of the characters RFC 3986 allows in them, with any other percent-encoded, observed `{}`",
-                    character.chars().next().unwrap()
+                    character.chars().next().unwrap().escape_debug()
                 )
             );
         }

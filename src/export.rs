@@ -31,8 +31,9 @@ pub const SCHEMA: &str = include_str!("../schema/export.json");
 
 /// A suite's cases, ready to serialise.
 pub struct Export<'a, P: Protocol> {
-    /// The root object's entries.
+    /// The root object's entries, but for the server's URL, which comes after the first five, the counts, before the cases.
     root: Vec<(&'static str, CaseNode<'a, P>)>,
+    server_url: Option<(&'static str, CaseNode<'a, P>)>,
     case_count: usize,
     fallback_count: usize,
 }
@@ -62,6 +63,7 @@ impl<'a, P: Protocol> Export<'a, P> {
         ];
         Self {
             root,
+            server_url: None,
             case_count: cases.len(),
             fallback_count,
         }
@@ -69,8 +71,7 @@ impl<'a, P: Protocol> Export<'a, P> {
 
     /// Records `url` as the URL of the server under test for which the server cases' frames are encoded, where their bytes depend on it, as a WebSocket opening handshake's `Host` field does.
     pub fn server_url(mut self, url: impl Into<String>) -> Self {
-        // After the counts, before the cases.
-        self.root.insert(5, ("server_url", Node::text(url.into())));
+        self.server_url = Some(("server_url", Node::text(url.into())));
         self
     }
 
@@ -92,7 +93,14 @@ where
     P::Pattern: Serialize,
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.root.iter().map(|(key, value)| (key, value)))
+        let (counts, cases) = self.root.split_at(5);
+        serializer.collect_map(
+            counts
+                .iter()
+                .chain(&self.server_url)
+                .chain(cases)
+                .map(|(key, value)| (key, value)),
+        )
     }
 }
 

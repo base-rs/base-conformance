@@ -33,16 +33,14 @@ impl ServerTarget {
     ///
     /// # Errors
     ///
-    /// When the host resolves to no address.
+    /// When the host cannot be resolved, which a resolver reports rather than resolving it to no address.
+    ///
+    /// # Panics
+    ///
+    /// When the resolver resolves the host to no address without an error, as [`at`](Self::at) does.
     pub fn resolve(url: ServerUrl) -> io::Result<Self> {
-        let addresses: Vec<SocketAddr> = (url.host(), url.port()).to_socket_addrs()?.collect();
-        // A resolver reports a name it cannot resolve as an error rather than as no address, so this is not expected.
-        (!addresses.is_empty())
-            .then(|| Self::at(url, addresses))
-            .ok_or(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the host resolves to no address",
-            ))
+        let addresses = (url.host(), url.port()).to_socket_addrs()?.collect();
+        Ok(Self::at(url, addresses))
     }
 
     /// The server `url` names, at `addresses`, which the peer tries in order, as when the caller has resolved its host or started it there.

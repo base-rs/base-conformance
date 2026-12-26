@@ -79,12 +79,14 @@ impl<P: WireProtocol> WireExchange<P> {
         }
     }
 
-    /// The peer's side of a connection it opens to the server under test at `target`, with the codec for the URL naming it, which for a server named by its address alone is the address under the protocol's first scheme that speaks TLS as the target does.
-    ///
-    /// # Panics
-    ///
-    /// When the server is named by its address alone and the protocol has no such scheme.
+    /// The peer's side of a connection it opens to the server under test at `target`, with the codec for the URL naming it, which for a server named by its address alone is the address under the protocol's first scheme that speaks TLS as the target does, or else its first scheme, which then fails the case on connecting.
     pub(super) fn connecting(mut target: ServerTarget) -> Self {
+        const {
+            assert!(
+                !P::SCHEMES.is_empty(),
+                "a protocol tested at the wire has a scheme for its servers' URLs"
+            )
+        };
         #[cfg(feature = "tls")]
         let tls = target.tls.is_some();
         #[cfg(not(feature = "tls"))]
@@ -93,7 +95,7 @@ impl<P: WireProtocol> WireExchange<P> {
             let scheme = P::SCHEMES
                 .iter()
                 .find(|scheme| scheme.tls == tls)
-                .expect("a protocol tested at the wire has a scheme for a server named by its address, with TLS and without");
+                .unwrap_or(&P::SCHEMES[0]);
             ServerUrl::at(target.address(), *scheme)
         });
         let codec = P::server_codec(&url);
