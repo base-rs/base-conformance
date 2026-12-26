@@ -561,7 +561,7 @@ fn writes_a_transmission_in_pieces_of_a_size() {
         transcript.contains("sent 3 bytes: \"\\nlo\""),
         "{transcript}"
     );
-    assert!(transcript.contains("sent 1 bytes: \"\\n\""), "{transcript}");
+    assert!(transcript.contains("sent 1 byte: \"\\n\""), "{transcript}");
 }
 
 #[test]
