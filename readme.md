@@ -6,7 +6,7 @@ A suite's test peer, written in Rust, plays the other end of a connection: it se
 
 ## Status
 
-Proposed 2026-12-26; not yet accepted, with all its questions decided by the user on 2026-12-26 or settled by following upstream, including that this repository holds only shared scaffolding and each suite lives in its protocol's repository. There is no code yet. The [proposal](design/proposal.md) describes the interface under test, how cases are written, where the scaffolding and the suites live, importing Autobahn's and h2spec's cases, roadmap placement, and a path to formal verification in Lean.
+Proposed and accepted 2026-12-26, with all its questions decided by the user on 2026-12-26 or settled by following upstream, including that this repository holds only shared scaffolding and each suite lives in its protocol's repository. There is no code yet. The [proposal](design/proposal.md) describes the interface under test, how cases are written, where the scaffolding and the suites live, importing Autobahn's and h2spec's cases, roadmap placement, and a path to formal verification in Lean.
 
 ## See Also
 
