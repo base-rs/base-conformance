@@ -19,7 +19,7 @@ pub struct ServerTarget {
 }
 
 impl ServerTarget {
-    /// The server at `address`, without TLS, named by its address: the peer requests `/` with the address as the authority, under the protocol's first scheme that says whether the server speaks TLS as the target does.
+    /// The server at `address`, without TLS, named by its address: the peer requests `/` with the address as the authority, under the protocol's first scheme whose TLS is the target's, or else its first scheme, which fails the case as its TLS is not the target's.
     pub fn new(address: SocketAddr) -> Self {
         Self {
             url: None,

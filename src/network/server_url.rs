@@ -31,15 +31,15 @@ fn path(character: char) -> bool {
     plain(character) || ":@/?".contains(character)
 }
 
-/// `text` in backticks, as a reason shows what was given, with its control characters escaped, so that a line break cannot break the reason, and every other character as written.
+/// `text` in backticks, as a reason shows what was given, with control, invisible and bidirectional characters escaped as Rust escapes them, so that none can break or reorder the reason, and the quotes and backslash, which Rust would also escape, as written.
 fn quoted(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('`');
     for character in text.chars() {
-        if character.is_control() {
-            quoted.extend(character.escape_debug());
-        } else {
+        if matches!(character, '\'' | '"' | '\\') {
             quoted.push(character);
+        } else {
+            quoted.extend(character.escape_debug());
         }
     }
     quoted.push('`');
@@ -427,13 +427,25 @@ mod tests {
                 format!("a port from 1 to 65535, observed `{port}`")
             );
         }
-        for character in [" ", "\"", "<", "\\", "{", "é", "%", "%4", "%zz", "\r\nX: y"] {
+        // What is refused is written as typed, but for control, invisible and bidirectional characters.
+        for (given, observed) in [
+            (" ", " "),
+            ("\"", "\""),
+            ("<", "<"),
+            ("\\", "\\"),
+            ("{", "{"),
+            ("é", "é"),
+            ("%", "%"),
+            ("%4", "%"),
+            ("%zz", "%"),
+            ("\r\nX: y", "\\r"),
+            ("\u{202e}", "\\u{202e}"),
+            ("\u{200b}", "\\u{200b}"),
+        ] {
             assert_eq!(
-                refusal(&format!("ws://localhost/a{character}")),
+                refusal(&format!("ws://localhost/a{given}")),
                 format!(
-                    "a path and query of the characters RFC 3986 allows in them, with any other percent-encoded, observed `{}`",
-                    super::quoted(&character[..character.chars().next().unwrap().len_utf8()])
-                        .trim_matches('`')
+                    "a path and query of the characters RFC 3986 allows in them, with any other percent-encoded, observed `{observed}`"
                 )
             );
         }
