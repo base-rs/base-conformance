@@ -22,9 +22,6 @@ const READ_SIZE: usize = 64 * 1024;
 /// The size of what the implementation sends that the peer holds undecoded, after which it stops reading, so that an implementation which sends without end cannot exhaust its memory: a write then fails once the implementation stops reading too, and an expectation once its time is up. The transcript holds a copy of what is read.
 const BUFFER_LIMIT: usize = 64 * 1024 * 1024;
 
-/// How long the peer waits, at the least, for the client under test to connect: long enough for its process to start on a loaded machine, beyond the protocol's timeout for one expectation.
-const ACCEPT_TIME_LIMIT: Duration = Duration::from_secs(10);
-
 /// How long the peer sleeps between attempts to accept the client under test.
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
 
@@ -54,6 +51,7 @@ enum Connector {
         #[cfg(feature = "tls")]
         tls: Option<TlsServer>,
         client_finished: Arc<AtomicBool>,
+        time_limit: Duration,
     },
 }
 
@@ -76,11 +74,12 @@ impl<P: WireProtocol> WireExchange<P> {
         Self::new(Connector::Connect(target), Role::Server, None)
     }
 
-    /// The peer's side of a connection it accepts from the client under test, giving up once the client has finished without connecting, with the client's report from `reports`.
+    /// The peer's side of a connection it accepts from the client under test, giving up once the client has finished without connecting, or after `time_limit`, with the client's report from `reports`.
     pub(super) fn accepting(
         listener: TcpListener,
         #[cfg(feature = "tls")] tls: Option<TlsServer>,
         client_finished: Arc<AtomicBool>,
+        time_limit: Duration,
         reports: Receiver<P::Report>,
     ) -> Self {
         let connector = Connector::Accept {
@@ -88,6 +87,7 @@ impl<P: WireProtocol> WireExchange<P> {
             #[cfg(feature = "tls")]
             tls,
             client_finished,
+            time_limit,
         };
         Self::new(connector, Role::Client, Some(reports))
     }
@@ -117,8 +117,9 @@ impl<P: WireProtocol> WireExchange<P> {
                 #[cfg(feature = "tls")]
                 tls,
                 client_finished,
+                time_limit,
             } => {
-                let stream = accept(&listener, &client_finished, P::TIMEOUT)?;
+                let stream = accept(&listener, &client_finished, time_limit, P::TIMEOUT)?;
                 #[cfg(feature = "tls")]
                 if let Some(tls) = tls {
                     return tls.accept(stream, P::TIMEOUT);
@@ -413,13 +414,13 @@ fn pieces(size: usize, offsets: &[usize]) -> Result<Vec<(usize, usize)>, Reason>
     Ok(pieces)
 }
 
-/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `timeout`, the protocol's, or [`ACCEPT_TIME_LIMIT`] if longer.
+/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `limit`, and configures the accepted stream with the protocol's `timeout`.
 fn accept(
     listener: &TcpListener,
     client_finished: &AtomicBool,
+    limit: Duration,
     timeout: Duration,
 ) -> Result<TcpStream, Reason> {
-    let limit = timeout.max(ACCEPT_TIME_LIMIT);
     let deadline = Instant::now() + limit;
     loop {
         // Read before accepting, so that a client which connected and then finished is still accepted.

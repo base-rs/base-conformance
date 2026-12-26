@@ -196,18 +196,33 @@ fn grades_a_case_no_requirement_applies_to_as_informational_however_it_ends() {
 
 #[test]
 fn gives_up_accepting_a_client_that_never_connects() {
-    let case = prepare::<ClientCase<Echo>>(pings()).unwrap();
+    let case = prepare::<ClientCase<Echo>>(pings())
+        .unwrap()
+        .connect_time_limit(milliseconds(500));
     let outcome = case
         .run(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10_500));
+            std::thread::sleep(milliseconds(1000));
             "never connected".to_owned()
         })
         .into_outcome();
     assert!(
-        reason(&outcome).contains("accepting: expected a connection from the client under test, observed no connection within 10000 ms"),
+        reason(&outcome).contains("accepting: expected a connection from the client under test, observed no connection within 500 ms"),
         "{}",
         reason(&outcome)
     );
+}
+
+#[test]
+fn waits_for_a_client_to_connect_longer_than_the_protocols_timeout() {
+    // A client may take longer to start than one expectation's time.
+    let case = prepare::<ClientCase<Echo>>(pings()).unwrap();
+    let outcome = case
+        .run(|url| {
+            std::thread::sleep(milliseconds(2500));
+            tcp::client(url)
+        })
+        .into_outcome();
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
 }
 
 #[test]

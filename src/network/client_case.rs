@@ -9,9 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 #[cfg(feature = "tls")]
 use super::TlsServer;
+
+/// How long the peer waits for the client under test to connect, unless [`ClientCase::connect_time_limit`] says otherwise: long enough for its process to start on a loaded machine, beyond the protocol's timeout for one expectation.
+const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// A client case, handed to the implementation's runner function, bound to a port of its own on loopback. The runner function runs the case with a closure that runs the real client against [`url`](Self::url) and returns what the client reports.
 ///
@@ -24,6 +28,7 @@ use super::TlsServer;
 pub struct ClientCase<P: Protocol> {
     run: CaseRun<P>,
     listener: TcpListener,
+    connect_time_limit: Duration,
     #[cfg(feature = "tls")]
     tls: Option<TlsServer>,
 }
@@ -45,6 +50,12 @@ impl<P: WireProtocol> ClientCase<P> {
     #[cfg(feature = "tls")]
     pub fn tls(mut self, tls: TlsServer) -> Self {
         self.tls = Some(tls);
+        self
+    }
+
+    /// Waits for the client under test to connect for `limit`, rather than 10 s, unless the client finishes first; the wait is the client's to start in, and is not one of the case's.
+    pub fn connect_time_limit(mut self, limit: Duration) -> Self {
+        self.connect_time_limit = limit;
         self
     }
 
@@ -77,6 +88,7 @@ impl<P: WireProtocol> ClientCase<P> {
             #[cfg(feature = "tls")]
             self.tls,
             Arc::clone(&finished),
+            self.connect_time_limit,
             reports,
         );
         let run = self.run;
@@ -113,6 +125,7 @@ impl<P: WireProtocol> Prepare<P> for ClientCase<P> {
             .map(|listener| Self {
                 run,
                 listener,
+                connect_time_limit: CONNECT_TIME_LIMIT,
                 #[cfg(feature = "tls")]
                 tls: None,
             })
