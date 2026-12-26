@@ -7,6 +7,8 @@
 #[doc(hidden)]
 pub use base_conformance as __base_conformance;
 
+#[cfg(feature = "export")]
+mod export;
 mod generated;
 mod grading;
 mod in_process;

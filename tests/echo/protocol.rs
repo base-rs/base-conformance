@@ -26,11 +26,13 @@ impl base_conformance::Feature for Feature {
 }
 
 /// What the peer's handshake offers. Upper case is expected to be agreed when it is offered and the implementation declares it, and declined when it does not.
+#[cfg_attr(feature = "export", derive(serde::Serialize))]
 #[derive(Debug, Default)]
 pub struct Hello {
     pub upper: bool,
 }
 
+#[cfg_attr(feature = "export", derive(serde::Serialize))]
 #[derive(Debug)]
 pub enum Frame {
     /// A line of text.
@@ -47,6 +49,7 @@ pub enum Observation {
     Unterminated(Vec<u8>),
 }
 
+#[cfg_attr(feature = "export", derive(serde::Serialize))]
 #[derive(Debug)]
 pub enum Pattern {
     /// Exactly this line.
@@ -241,12 +244,11 @@ pub fn decode(input: &[u8]) -> Option<(Observation, usize)> {
     ))
 }
 
-/// The reference model at the wire, for the wire driver.
-#[cfg(feature = "network")]
+/// The reference model at the wire, for the wire driver and export.
+#[cfg_attr(not(any(feature = "network", feature = "export")), allow(dead_code))]
 pub struct EchoCodec;
 
-#[cfg(feature = "network")]
-impl base_conformance::network::Codec<Echo> for EchoCodec {
+impl base_conformance::Encoder<Echo> for EchoCodec {
     fn encode(
         &mut self,
         frame: &Frame,
@@ -255,7 +257,10 @@ impl base_conformance::network::Codec<Echo> for EchoCodec {
     ) -> Result<(), Reason> {
         encode(frame, captures, output)
     }
+}
 
+#[cfg(feature = "network")]
+impl base_conformance::network::Codec<Echo> for EchoCodec {
     fn decode(&mut self, input: &[u8]) -> Option<(Observation, usize)> {
         decode(input)
     }

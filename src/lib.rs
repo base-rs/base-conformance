@@ -17,7 +17,10 @@
 mod capture;
 mod case;
 mod declaration;
+mod encoder;
 mod exchange;
+#[cfg(feature = "export")]
+pub mod export;
 mod macros;
 #[cfg(feature = "network")]
 pub mod network;
@@ -39,6 +42,7 @@ pub use case::{
     Section,
 };
 pub use declaration::{Applicability, Declaration, ExpectedVerdict};
+pub use encoder::Encoder;
 pub use exchange::{Deadline, Exchange, SendError};
 pub use protocol::{Closure, Event, Feature, NoFeature, Pattern, Progress, Protocol, Role};
 pub use reason::Reason;

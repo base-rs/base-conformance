@@ -3,8 +3,8 @@
 
 use super::{Codec, ServerTarget, WireProtocol, failure};
 use crate::{
-    Captures, Closure, Deadline, Event, Exchange, Payload, Reason, Record, Role, SendError,
-    Transcript, Transmission,
+    Captures, Closure, Deadline, Encoder, Event, Exchange, Payload, Reason, Record, Role,
+    SendError, Transcript, Transmission,
 };
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
