@@ -51,7 +51,7 @@ impl ServerUrl {
     /// When `text` is not such a URL, saying what it lacks or holds that it should not.
     pub fn parse(text: &str, schemes: &[Scheme]) -> Result<Self, Reason> {
         let refused = |expected: &str, observed: &str| {
-            Reason::new(format!("the URL `{text}`"))
+            Reason::new(format!("the URL `{}`", text.escape_debug()))
                 .with_expected(expected)
                 .with_observed(observed)
         };
@@ -171,8 +171,17 @@ impl ServerUrl {
         Ok(Self::new(scheme, written, host, port, target))
     }
 
+    /// The URL of a server named by its `address` alone, requesting `/`, under the first of `schemes` that speaks TLS as the peer does with the server when `tls` is set, or else the first, which then fails the case on connecting.
+    pub(super) fn of_address(address: SocketAddr, tls: bool, schemes: &[Scheme]) -> Self {
+        let scheme = schemes
+            .iter()
+            .find(|scheme| scheme.tls == tls)
+            .unwrap_or(&schemes[0]);
+        Self::at(address, *scheme)
+    }
+
     /// The URL of the server at `address`, with `scheme`, requesting `/`.
-    pub(super) fn at(address: SocketAddr, scheme: Scheme) -> Self {
+    fn at(address: SocketAddr, scheme: Scheme) -> Self {
         let host = address.ip().to_string();
         let written = match address.ip() {
             IpAddr::V4(_) => host.clone(),
@@ -262,7 +271,7 @@ mod tests {
 
     fn refusal(text: &str) -> String {
         let reason = ServerUrl::parse(text, SCHEMES).unwrap_err().to_string();
-        let prefix = format!("the URL `{text}`: expected ");
+        let prefix = format!("the URL `{}`: expected ", text.escape_debug());
         assert!(reason.starts_with(&prefix), "{reason}");
         reason[prefix.len()..].to_owned()
     }
@@ -322,6 +331,11 @@ mod tests {
         let url = ServerUrl::at(address, SCHEMES[1]);
         assert_eq!(url.to_string(), "wss://[::1]:9001/");
         assert_eq!(url.host(), "::1");
+        // The scheme is the first that speaks TLS as the peer does, or else the first.
+        let address: SocketAddr = "127.0.0.1:9001".parse().unwrap();
+        let of = |tls, schemes| ServerUrl::of_address(address, tls, schemes).scheme().name;
+        assert_eq!((of(false, SCHEMES), of(true, SCHEMES)), ("ws", "wss"));
+        assert_eq!(of(false, &SCHEMES[1..]), "wss");
     }
 
     #[test]
@@ -360,8 +374,10 @@ mod tests {
             "an IPv6 address within the brackets, observed `fe80::1%25eth0`"
         );
         assert_eq!(
-            refusal("ws://a\tb/"),
-            "a host of the characters RFC 3986 allows in one, observed `\\t`"
+            ServerUrl::parse("ws://a\tb/", SCHEMES)
+                .unwrap_err()
+                .to_string(),
+            "the URL `ws://a\\tb/`: expected a host of the characters RFC 3986 allows in one, observed `\\t`"
         );
         assert_eq!(refusal("ws://:9001/"), "a host, observed none");
         assert_eq!(

@@ -91,13 +91,10 @@ impl<P: WireProtocol> WireExchange<P> {
         let tls = target.tls.is_some();
         #[cfg(not(feature = "tls"))]
         let tls = false;
-        let url = target.url.take().unwrap_or_else(|| {
-            let scheme = P::SCHEMES
-                .iter()
-                .find(|scheme| scheme.tls == tls)
-                .unwrap_or(&P::SCHEMES[0]);
-            ServerUrl::at(target.address(), *scheme)
-        });
+        let url = target
+            .url
+            .take()
+            .unwrap_or_else(|| ServerUrl::of_address(target.address(), tls, P::SCHEMES));
         let codec = P::server_codec(&url);
         target.url = Some(url);
         Self::new(Connector::Connect(Box::new(target)), codec, None)

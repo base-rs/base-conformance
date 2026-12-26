@@ -1516,13 +1516,12 @@ mod tls {
             ]),
             "`--tls` with `--server`: expected the server's URL alone, whose scheme says whether it speaks TLS"
         );
-        for option in [
-            "--server-name",
-            "--trust-root",
-            "--certificate",
-            "--key",
-            "--alpn",
-        ] {
+        let without = |option: &str| {
+            format!(
+                "`{option}`: expected a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`"
+            )
+        };
+        for option in ["--server-name", "--trust-root", "--alpn"] {
             assert_eq!(
                 error(&[
                     "run",
@@ -1533,11 +1532,36 @@ mod tls {
                     "--report",
                     &report
                 ]),
-                format!(
-                    "`{option}`: expected a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`"
-                )
+                without(option)
             );
         }
+        for option in ["--certificate", "--key"] {
+            assert_eq!(
+                error(&[
+                    "run",
+                    option,
+                    &certificate,
+                    "--report",
+                    &report,
+                    "--",
+                    "client"
+                ]),
+                without(option)
+            );
+        }
+        // An option of the other role says so first, whether the target speaks TLS or not.
+        assert_eq!(
+            error(&[
+                "run",
+                "--server",
+                "echo://127.0.0.1:1/",
+                "--certificate",
+                &certificate,
+                "--report",
+                &report
+            ]),
+            "`--certificate`: expected a client under test, for which it is given"
+        );
         // Nor are a role's options of TLS given to the other.
         for option in ["--certificate", "--key"] {
             assert_eq!(

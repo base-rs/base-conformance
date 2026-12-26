@@ -31,9 +31,11 @@ pub const SCHEMA: &str = include_str!("../schema/export.json");
 
 /// A suite's cases, ready to serialise.
 pub struct Export<'a, P: Protocol> {
-    /// The root object's entries, but for the server's URL, which comes after the first five, the counts, before the cases.
-    root: Vec<(&'static str, CaseNode<'a, P>)>,
+    /// The root object's entries before the server's URL: the schema, version, suite and counts.
+    header: Vec<(&'static str, CaseNode<'a, P>)>,
     server_url: Option<(&'static str, CaseNode<'a, P>)>,
+    /// The root object's last entry, the cases.
+    cases: (&'static str, CaseNode<'a, P>),
     case_count: usize,
     fallback_count: usize,
 }
@@ -45,25 +47,21 @@ impl<'a, P: Protocol> Export<'a, P> {
             .iter()
             .filter(|case| matches!(case.body(), Body::Function(_)))
             .count();
-        let root = vec![
+        let header = vec![
             ("schema", Node::text("base-conformance/export")),
             ("version", Node::Unsigned(VERSION)),
             ("suite", Node::text(P::NAME)),
             ("case_count", Node::Unsigned(cases.len() as u64)),
             ("fallback_count", Node::Unsigned(fallback_count as u64)),
-            (
-                "cases",
-                Node::Array(
-                    cases
-                        .iter()
-                        .map(|case| node::case(case, &encoder))
-                        .collect(),
-                ),
-            ),
         ];
+        let nodes = cases
+            .iter()
+            .map(|case| node::case(case, &encoder))
+            .collect();
         Self {
-            root,
+            header,
             server_url: None,
+            cases: ("cases", Node::Array(nodes)),
             case_count: cases.len(),
             fallback_count,
         }
@@ -93,12 +91,11 @@ where
     P::Pattern: Serialize,
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (counts, cases) = self.root.split_at(5);
         serializer.collect_map(
-            counts
+            self.header
                 .iter()
                 .chain(&self.server_url)
-                .chain(cases)
+                .chain([&self.cases])
                 .map(|(key, value)| (key, value)),
         )
     }

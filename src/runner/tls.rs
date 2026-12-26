@@ -61,15 +61,16 @@ impl Tls {
             ("--key", configuration.key.is_some(), Some(Role::Client)),
             ("--alpn", !configuration.alpn.is_empty(), None),
         ];
+        // The role is checked first, since a target of the other role cannot use the option with TLS either.
         for (option, given, of) in options {
+            if let Some(of) = of.filter(|&of| given && of != role) {
+                return Err(Reason::new(format!("`{option}`"))
+                    .with_expected(format!("a {of} under test, for which it is given")));
+            }
             if given && !configuration.tls {
                 return Err(Reason::new(format!("`{option}`")).with_expected(
                     "a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`",
                 ));
-            }
-            if let Some(of) = of.filter(|&of| given && of != role) {
-                return Err(Reason::new(format!("`{option}`"))
-                    .with_expected(format!("a {of} under test, for which it is given")));
             }
         }
         if !configuration.tls {
