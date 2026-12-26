@@ -185,7 +185,7 @@ assert!(declaration.grade("answers_late", &Verdict::Pass).is_err());
 
 ## Running over the wire
 
-With the `network` feature, a wire suite implements `WireProtocol`, giving its codec and the URL a client under test is given, and its runner functions run cases over real sockets. `ServerCase::run` runs a case against a server's address on the calling thread; `ClientCase` binds a loopback listener for the case, gives the client its URL, and judges what the client reports. With the `tls` feature, both carry rustls configurations the caller supplies, with its cryptographic provider.
+With the `network` feature, a wire suite implements `WireProtocol`, giving the schemes of its servers' URLs, its codec for a connection to a server, made from the server's `ServerUrl`, and for one from a client, and the URL a client under test is given, and its runner functions run cases over real sockets. The server's codec sends the URL's `authority()` and `request_target()` where the protocol sends them, such as an opening handshake's `Host` field and request line, so that a case's frames need not know them. `ServerCase::run` runs a case against a server on the calling thread, given by its address, which is named by the address under the protocol's first scheme without TLS, or with it over TLS, and requested at `/`, or by a `ServerTarget` with its URL; `ClientCase` binds a loopback listener for the case, gives the client its URL, and judges what the client reports. With the `tls` feature, both carry rustls configurations the caller supplies, with its cryptographic provider.
 
 ```text
 fn run_server(case: ServerCase<Lines>) -> Completed<Lines> {
@@ -196,7 +196,7 @@ fn run_server(case: ServerCase<Lines>) -> Completed<Lines> {
 
 ## Export and the runner
 
-With the `export` feature, `export::Export` writes a suite's cases as JSON with the versioned schema in `schema/export.json`, each frame with the bytes the suite's reference `Encoder` makes of it, for implementations in other languages or a Lean model. With the `runner` feature, a suite builds its own binary on `runner::Runner`, as Autobahn and h2spec are each one tool for their protocol: `run` against a server's address or a client command, `list`, `export`, and `compare` with an upstream's report by origin.
+With the `export` feature, `export::Export` writes a suite's cases as JSON with the versioned schema in `schema/export.json`, each frame with the bytes the suite's reference `Encoder` makes of it, for implementations in other languages or a Lean model; `server_url` records the URL of the server the server cases' frames are encoded for, as the runner's `export` encodes them for `localhost` under the protocol's first scheme. With the `runner` feature, a suite builds its own binary on `runner::Runner`, as Autobahn and h2spec are each one tool for their protocol: `run` against a server's URL or a client command, `list`, `export`, and `compare` with an upstream's report by origin.
 
 ```text
 fn main() -> std::process::ExitCode {

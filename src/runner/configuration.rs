@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use crate::Reason;
-use crate::network::ServerTarget;
+use crate::network::{Scheme, ServerTarget, ServerUrl};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,11 +10,10 @@ use std::time::Duration;
 /// What the runner's `run` command runs against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
-    /// The server `--server` names as `name`, at `addresses`, with `host` its name or address without the port.
+    /// The server `--server` names by its `url`, at the `addresses` its host resolves to.
     Server {
-        name: String,
+        url: ServerUrl,
         addresses: Vec<SocketAddr>,
-        host: String,
     },
     /// The client this command starts, once per case, with the case's URL appended.
     Client(Vec<String>),
@@ -35,6 +34,7 @@ pub(super) struct Configuration {
     pub(super) client_time_limit: Option<Duration>,
     /// How long the peer waits for a client under test to connect, by `--client-connect-time-limit`; 10 s by default.
     pub(super) client_connect_time_limit: Option<Duration>,
+    /// Whether the target speaks TLS: a server as its URL's scheme says, and a client as `--tls` does.
     pub(super) tls: bool,
     #[cfg(feature = "tls")]
     pub(super) server_name: Option<String>,
@@ -50,10 +50,10 @@ pub(super) struct Configuration {
 
 /// The `run` command's usage.
 #[cfg(feature = "tls")]
-pub(super) const USAGE: &str = "run (--server HOST:PORT | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS] [--tls [--server-name NAME] [--trust-root FILE] [--certificate FILE --key FILE] [--alpn PROTOCOL]...]";
+pub(super) const USAGE: &str = "run (--server URL [--server-name NAME] [--trust-root FILE] | [--tls --certificate FILE --key FILE] -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS] [--alpn PROTOCOL]...";
 /// The `run` command's usage.
 #[cfg(not(feature = "tls"))]
-pub(super) const USAGE: &str = "run (--server HOST:PORT | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS]";
+pub(super) const USAGE: &str = "run (--server URL | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS]";
 
 /// The options that may be given more than once, each time adding a value.
 const REPEATED: [&str; 3] = ["--feature", "--case", "--alpn"];
@@ -69,29 +69,24 @@ fn seconds(option: &str, value: &str) -> Result<Duration, Reason> {
         })
 }
 
-/// The server `value` names, as `HOST:PORT`, resolved to its addresses.
-fn server(value: &str) -> Result<Target, Reason> {
-    let addresses = ServerTarget::resolve(value)
-        .map_err(|error| Reason::new(format!("`--server {value}`")).with_observed(error))?
+/// The server whose URL `value` is, of one of `schemes`, with the addresses its host resolves to.
+fn server(value: &str, schemes: &[Scheme]) -> Result<Target, Reason> {
+    let url = ServerUrl::parse(value, schemes)?;
+    let addresses = ServerTarget::resolve(url.clone())
+        .map_err(|error| {
+            Reason::new(format!("resolving the host `{}`", url.host())).with_observed(error)
+        })?
         .addresses()
         .to_vec();
-    let (host, _) = value
-        .rsplit_once(':')
-        .expect("a name that resolves has a port");
-    let host = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_owned();
-    Ok(Target::Server {
-        name: value.to_owned(),
-        addresses,
-        host,
-    })
+    Ok(Target::Server { url, addresses })
 }
 
 impl Configuration {
-    /// Parses the `run` command's arguments.
-    pub(super) fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, Reason> {
+    /// Parses the `run` command's arguments, for a protocol whose servers are named by URLs of `schemes`.
+    pub(super) fn parse(
+        arguments: impl IntoIterator<Item = String>,
+        schemes: &[Scheme],
+    ) -> Result<Self, Reason> {
         let mut arguments = arguments.into_iter();
         let mut options = Vec::new();
         let mut command = None;
@@ -151,7 +146,7 @@ impl Configuration {
         };
         for (name, value) in options {
             match name.as_str() {
-                "--server" => server = Some(self::server(&value)?),
+                "--server" => server = Some(self::server(&value, schemes)?),
                 "--feature" => configuration.features.push(value),
                 "--expect" => configuration.expectations = Some(value.into()),
                 "--report" => configuration.report = value.into(),
@@ -182,10 +177,22 @@ impl Configuration {
             }
         }
         configuration.target = match (server, command) {
-			(Some(server), None) => server,
-			(None, Some(command)) if !command.is_empty() => Target::Client(command),
-			_ => return Err(Reason::new("the target").with_expected("either `--server HOST:PORT`, a server under test, or `-- COMMAND...`, a client under test")),
-		};
+            (Some(_), None) if tls => {
+                return Err(Reason::new("`--tls` with `--server`").with_expected(
+                    "the server's URL alone, whose scheme says whether it speaks TLS",
+                ));
+            }
+            (Some(server), None) => server,
+            (None, Some(command)) if !command.is_empty() => Target::Client(command),
+            _ => {
+                return Err(Reason::new("the target").with_expected(
+                    "either `--server URL`, a server under test, or `-- COMMAND...`, a client under test",
+                ));
+            }
+        };
+        if let Target::Server { url, .. } = &configuration.target {
+            configuration.tls = url.scheme().tls;
+        }
         Ok(configuration)
     }
 }

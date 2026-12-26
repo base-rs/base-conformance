@@ -5,7 +5,9 @@
 
 use crate::protocol::{Echo, Frame, Hello, Pattern};
 use crate::tcp;
-use base_conformance::network::{ClientCase, ServerCase, ServerTarget, TlsClient, TlsServer};
+use base_conformance::network::{
+    ClientCase, ServerCase, ServerTarget, ServerUrl, TlsClient, TlsServer, WireProtocol,
+};
 use base_conformance::*;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{
@@ -106,6 +108,21 @@ fn run(case: Case<Echo>, target: ServerTarget) -> Outcome<Echo> {
         .unwrap()
         .run(target)
         .into_outcome()
+}
+
+#[test]
+fn fails_a_server_named_by_a_scheme_without_tls_reached_with_it() {
+    let target = ServerTarget::at(
+        ServerUrl::parse("echo://localhost/", Echo::SCHEMES).unwrap(),
+        vec![serve(true)],
+    )
+    .tls(TlsClient::new(client_configuration(true), localhost()));
+    let outcome = run(server("unreached").steps([connect()]), target);
+    let reason = outcome.verdict.reason().unwrap().to_string();
+    assert!(
+        reason.contains("connecting to echo://localhost/: expected no TLS, as the scheme `echo` says, observed TLS"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -395,23 +412,31 @@ fn runs_a_client_case_over_tls() {
     assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
 }
 
-/// Serves every connection over TLS on loopback, each on a thread of its own.
-pub fn serve_each() -> SocketAddr {
+/// Serves every connection over TLS on loopback, each on a thread of its own, sending the server name each client indicated, if any, once it has sent its hello.
+#[cfg(feature = "runner")]
+pub fn serve_each() -> (SocketAddr, std::sync::mpsc::Receiver<Option<String>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
+    let (indicated, names) = std::sync::mpsc::channel();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let stream = stream.unwrap();
+            let indicated = indicated.clone();
             thread::spawn(move || {
                 let Ok(connection) = ServerConnection::new(server_configuration()) else {
                     return;
                 };
                 let mut stream = StreamOwned::new(connection, stream);
+                let handshake = stream.conn.complete_io(&mut stream.sock);
+                let _ = indicated.send(stream.conn.server_name().map(str::to_owned));
+                if handshake.is_err() {
+                    return;
+                }
                 tcp::converse(&mut stream, tcp::Behaviour::default());
                 stream.conn.send_close_notify();
                 let _ = stream.flush();
             });
         }
     });
-    address
+    (address, names)
 }

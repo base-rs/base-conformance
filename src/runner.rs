@@ -13,9 +13,9 @@
 //!
 //! Its commands:
 //!
-//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`, by role; every run checks both roles' entries, and whether the target role's listed cases apply to the features declared to the run. A case is named by its role and identifier, so a server case and a client case may share an identifier, and `--case NAME` names a case of the target's role. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript, in a directory per role. It prints a summary by verdict, and fails when any verdict is not the one expected.
+//! - `run` runs every case of the target's role over the network, against the server named by `--server URL`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. A server's URL has one of the protocol's [schemes](crate::network::WireProtocol::SCHEMES), such as `ws://localhost:9001/` or `wss://example.com/chat`, which says whether it speaks TLS; the peer sends its authority and request target as the protocol does, and connects to the addresses its host resolves to, the first that accepts. A bare `HOST:PORT` is refused, as are userinfo and a fragment. Over TLS, the server is verified with the certificates of `--trust-root FILE`, as its URL's host, or as `--server-name NAME`, which is the name the peer indicates, and an address is indicated by no name, as RFC 6066 §3 says. A client under test speaks TLS with `--tls`, given `--certificate FILE` and `--key FILE`, and its URL then has the TLS scheme; `--alpn PROTOCOL` offers or accepts protocols for either, and an option of TLS for a target without TLS is refused. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`, by role; every run checks both roles' entries, and whether the target role's listed cases apply to the features declared to the run. A case is named by its role and identifier, so a server case and a client case may share an identifier, and `--case NAME` names a case of the target's role. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, a server's URL with the addresses it resolved to, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, with a server's URL as a property, and keep each case's transcript, in a directory per role. It prints a summary by verdict, against the server's URL or a client, and fails when any verdict is not the one expected.
 //! - `list` prints the suite's cases with their references, steps and accepted alternatives, without running them.
-//! - `export` writes the cases in the language-independent form of [`export`](crate::export).
+//! - `export` writes the cases in the language-independent form of [`export`](crate::export), encoding the server cases' frames for a server at `localhost` under the protocol's first scheme, such as `ws://localhost/`, which it records.
 //! - `compare UPSTREAM REPORT UPSTREAM_REPORT` reads upstream's report with the suite's reader for it and lists every case on which the two disagree, mapping cases by origin.
 
 mod client_output;
@@ -31,7 +31,7 @@ mod upstream_verdict;
 
 use crate::counted::Counted;
 use crate::export::Export;
-use crate::network::{ClientCase, ServerCase, ServerTarget, WireProtocol};
+use crate::network::{ClientCase, ServerCase, ServerTarget, ServerUrl, WireProtocol};
 use crate::{
     Applicability, Case, CaseRun, Completed, Declaration, Feature, Origin, Outcome, Prepare,
     Protocol, Reason, Role, Transcript, Verdict,
@@ -141,7 +141,7 @@ where
     ) -> Result<bool, Reason> {
         let mut arguments = arguments.into_iter();
         let (text, success) = match arguments.next().as_deref() {
-            Some("run") => self.run(&Configuration::parse(arguments)?)?,
+            Some("run") => self.run(&Configuration::parse(arguments, P::SCHEMES)?)?,
             Some("list") => (listing::list(&(self.cases)()), true),
             Some("export") => (self.export(), true),
             Some("compare") => self.compare(&arguments.collect::<Vec<_>>())?,
@@ -155,7 +155,15 @@ where
 
     fn export(&self) -> String {
         let cases = (self.cases)();
-        let mut text = serde_json::to_string_pretty(&Export::new(&cases, P::codec))
+        // The server cases' frames are encoded for a server at `localhost`, as the export records.
+        let url = ServerUrl::parse(&format!("{}://localhost/", P::SCHEMES[0].name), P::SCHEMES)
+            .expect("a protocol's first scheme names a server at `localhost`");
+        let export = Export::new(&cases, |role| match role {
+            Role::Server => P::server_codec(&url),
+            Role::Client => P::client_codec(),
+        })
+        .server_url(url.to_string());
+        let mut text = serde_json::to_string_pretty(&export)
             .expect("the suite's frames, handshakes and patterns serialise as JSON");
         text.push('\n');
         text
@@ -333,11 +341,17 @@ where
         written?;
         let partial = !configuration.cases.is_empty();
         if let Some(path) = &configuration.junit {
-            fs::write(path, report::junit(P::NAME, &results))
-                .map_err(|error| Reason::new("writing the JUnit report").with_observed(error))?;
+            fs::write(
+                path,
+                report::junit(P::NAME, &configuration.target, &results),
+            )
+            .map_err(|error| Reason::new("writing the JUnit report").with_observed(error))?;
         }
         let success = results.iter().all(|result| result.unexpected.is_none());
-        Ok((report::summary(P::NAME, role, &results, partial), success))
+        Ok((
+            report::summary(P::NAME, &configuration.target, &results, partial),
+            success,
+        ))
     }
 
     fn run_case(
@@ -416,10 +430,9 @@ where
         #[cfg(feature = "tls")] tls: &Tls,
     ) -> Completed<P> {
         match &configuration.target {
-            Target::Server { addresses, .. } => {
+            Target::Server { url, addresses } => {
                 #[allow(unused_mut)]
-                let mut target = ServerTarget::resolve(&addresses[..])
-                    .expect("the configuration resolved the server to its addresses");
+                let mut target = ServerTarget::at(url.clone(), addresses.clone());
                 #[cfg(feature = "tls")]
                 if let Some(tls) = &tls.client {
                     target = target.tls(tls.clone());

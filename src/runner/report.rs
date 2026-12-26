@@ -6,12 +6,12 @@
 use super::configuration::{Configuration, Target};
 use crate::counted::Counted;
 use crate::export::node::{self, Node};
-use crate::{ExpectedVerdict, Feature, Metadata, Reason, Role, Verdict, VerdictKind};
+use crate::{ExpectedVerdict, Feature, Metadata, Reason, Verdict, VerdictKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// The version of the report's records, which changes whenever their form does.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 /// The JSON Schema of the report's records, `schema/report.json`, which refers to the export's schema, [`export::SCHEMA`](crate::export::SCHEMA), for what the two share.
 pub const SCHEMA: &str = include_str!("../../schema/report.json");
@@ -40,9 +40,18 @@ fn line(node: &Node<'_, ()>) -> String {
 /// The report's first record: the suite, the target, the declared features, and whether the run was filtered, in which case the report is partial and not evidence.
 pub(super) fn header(suite: &str, configuration: &Configuration, features: &[&str]) -> String {
     let target = match &configuration.target {
-        Target::Server { name, .. } => Node::Map(vec![
+        Target::Server { url, addresses } => Node::Map(vec![
             ("role", Node::text("server")),
-            ("address", Node::text(name)),
+            ("url", Node::text(url.to_string())),
+            (
+                "addresses",
+                Node::Array(
+                    addresses
+                        .iter()
+                        .map(|address| Node::text(address.to_string()))
+                        .collect(),
+                ),
+            ),
         ]),
         Target::Client(command) => Node::Map(vec![
             ("role", Node::text("client")),
@@ -118,10 +127,10 @@ pub(super) fn record<F: Feature>(suite: &str, result: &CaseResult<F>) -> String 
     line(&Node::Map(entries))
 }
 
-/// Counts the results of a run against a `role` by verdict, lists every unexpected verdict, and says when the run was partial.
+/// Counts the results of a run against `target` by verdict, lists every unexpected verdict, and says when the run was partial.
 pub(super) fn summary<F>(
     suite: &str,
-    role: Role,
+    target: &Target,
     results: &[CaseResult<F>],
     partial: bool,
 ) -> String {
@@ -147,8 +156,12 @@ pub(super) fn summary<F>(
         .iter()
         .filter(|result| result.unexpected.is_some())
         .collect();
+    let against = match target {
+        Target::Server { url, .. } => format!("the server at {url}"),
+        Target::Client(_) => "a client".to_owned(),
+    };
     let mut summary = format!(
-        "{suite}: {} against a {role}\n{}\n{} unexpected\n",
+        "{suite}: {} against {against}\n{}\n{} unexpected\n",
         Counted(results.len(), "case", "cases"),
         counts.join(", "),
         unexpected.len()
@@ -188,8 +201,8 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-/// The results as JUnit XML, as h2spec writes it: an unexpected verdict is a failure, with its reason and transcript, and a case that did not run is skipped.
-pub(super) fn junit<F>(suite: &str, results: &[CaseResult<F>]) -> String {
+/// The results of a run against `target` as JUnit XML, as h2spec writes it: an unexpected verdict is a failure, with its reason and transcript, and a case that did not run is skipped. A server's URL is the test suite's `url` property.
+pub(super) fn junit<F>(suite: &str, target: &Target, results: &[CaseResult<F>]) -> String {
     let failure_count = results
         .iter()
         .filter(|result| result.unexpected.is_some())
@@ -203,6 +216,12 @@ pub(super) fn junit<F>(suite: &str, results: &[CaseResult<F>]) -> String {
         escape(suite),
         results.len()
     );
+    if let Target::Server { url, .. } = target {
+        xml.push_str(&format!(
+            "    <properties>\n      <property name=\"url\" value=\"{}\"/>\n    </properties>\n",
+            escape(&url.to_string())
+        ));
+    }
     for result in results {
         let time = result
             .duration

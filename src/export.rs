@@ -7,7 +7,12 @@
 //!
 //! ```text
 //! let cases = websocket_server_cases();
-//! let export = Export::new(&cases, |role| WebSocket::codec(role));
+//! let url = ServerUrl::parse("ws://localhost/", WebSocket::SCHEMES)?;
+//! let export = Export::new(&cases, |role| match role {
+//!     Role::Server => WebSocket::server_codec(&url),
+//!     Role::Client => WebSocket::client_codec(),
+//! })
+//! .server_url(url.to_string());
 //! serde_json::to_writer_pretty(output, &export)?;
 //! ```
 
@@ -19,14 +24,15 @@ use serde::{Serialize, Serializer};
 use std::fmt;
 
 /// The version of the export's schema, which changes whenever the form of an export does.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 
 /// The export's [JSON Schema](https://json-schema.org/draft/2020-12/schema), describing every part of the form but the suite's own frames, handshakes and patterns.
 pub const SCHEMA: &str = include_str!("../schema/export.json");
 
 /// A suite's cases, ready to serialise.
 pub struct Export<'a, P: Protocol> {
-    root: CaseNode<'a, P>,
+    /// The root object's entries.
+    root: Vec<(&'static str, CaseNode<'a, P>)>,
     case_count: usize,
     fallback_count: usize,
 }
@@ -38,7 +44,7 @@ impl<'a, P: Protocol> Export<'a, P> {
             .iter()
             .filter(|case| matches!(case.body(), Body::Function(_)))
             .count();
-        let root = Node::Map(vec![
+        let root = vec![
             ("schema", Node::text("base-conformance/export")),
             ("version", Node::Unsigned(VERSION)),
             ("suite", Node::text(P::NAME)),
@@ -53,12 +59,19 @@ impl<'a, P: Protocol> Export<'a, P> {
                         .collect(),
                 ),
             ),
-        ]);
+        ];
         Self {
             root,
             case_count: cases.len(),
             fallback_count,
         }
+    }
+
+    /// Records `url` as the URL of the server under test for which the server cases' frames are encoded, where their bytes depend on it, as a WebSocket opening handshake's `Host` field does.
+    pub fn server_url(mut self, url: impl Into<String>) -> Self {
+        // After the counts, before the cases.
+        self.root.insert(5, ("server_url", Node::text(url.into())));
+        self
     }
 
     /// How many cases the export holds.
@@ -79,7 +92,7 @@ where
     P::Pattern: Serialize,
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.root.serialize(serializer)
+        serializer.collect_map(self.root.iter().map(|(key, value)| (key, value)))
     }
 }
 

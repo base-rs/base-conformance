@@ -38,7 +38,20 @@ impl Tls {
         provider: Option<&Arc<CryptoProvider>>,
     ) -> Result<Self, Reason> {
         if !configuration.tls {
-            return Ok(Self::default());
+            // An option of TLS given to a target without it is a mistake, such as a server's URL with the scheme without TLS.
+            let given = [
+                ("--server-name", configuration.server_name.is_some()),
+                ("--trust-root", configuration.trust_root.is_some()),
+                ("--certificate", configuration.certificate.is_some()),
+                ("--key", configuration.key.is_some()),
+                ("--alpn", !configuration.alpn.is_empty()),
+            ];
+            return match given.iter().find(|(_, given)| *given) {
+                Some((option, _)) => Err(Reason::new(format!("`{option}`")).with_expected(
+                    "a target that speaks TLS: a server whose URL's scheme says it does, or a client run with `--tls`",
+                )),
+                None => Ok(Self::default()),
+            };
         }
         let provider = provider.ok_or_else(|| {
             Reason::new("TLS").with_expected(
@@ -51,7 +64,7 @@ impl Tls {
             .map(|protocol| protocol.as_bytes().to_vec())
             .collect();
         match &configuration.target {
-            Target::Server { host, .. } => {
+            Target::Server { url, .. } => {
                 // The runner has no roots of its own to trust: a server under test is trusted as the run says.
                 let path = configuration.trust_root.as_ref().ok_or_else(|| {
                     Reason::new("TLS for a server under test")
@@ -66,10 +79,11 @@ impl Tls {
                             .with_observed("none"),
                     );
                 }
+                // The server is verified as the URL's host, unless `--server-name` gives another name, and rustls indicates only a name, not an address, as RFC 6066 §3 says.
                 let name = configuration
                     .server_name
                     .clone()
-                    .unwrap_or_else(|| host.clone());
+                    .unwrap_or_else(|| url.host().to_owned());
                 let name = ServerName::try_from(name.clone())
                     .map_err(failure(format!("the server name `{name}`")))?;
                 let mut client = ClientConfig::builder_with_provider(Arc::clone(provider))

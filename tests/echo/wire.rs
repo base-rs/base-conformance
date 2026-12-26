@@ -5,7 +5,7 @@
 
 use crate::protocol::{Echo, Feature, Frame, Hello, Pattern};
 use crate::tcp::{self, Behaviour};
-use base_conformance::network::{ClientCase, ServerCase, ServerTarget};
+use base_conformance::network::{ClientCase, ServerCase, ServerTarget, ServerUrl, WireProtocol};
 use base_conformance::*;
 use std::net::TcpListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -108,7 +108,9 @@ fn fails_when_the_server_cannot_be_reached() {
         .unwrap()
         .run(address)
         .into_outcome();
-    assert!(reason(&outcome).contains(&format!("connecting to {address}: observed ")));
+    assert!(reason(&outcome).contains(&format!(
+        "connecting to echo://{address}/ at {address}: observed "
+    )));
     // Without a connection the case cannot check what it states, so it fails whatever its level.
     let informational = prepare::<ServerCase<Echo>>(Case::server("unreached").steps([connect()]))
         .unwrap()
@@ -124,7 +126,9 @@ fn connects_to_the_first_address_that_accepts() {
         .local_addr()
         .unwrap();
     let address = tcp::serve(Behaviour::default());
-    let target = ServerTarget::resolve(&[unreachable, address][..]).unwrap();
+    let url = ServerUrl::parse("echo://localhost/", Echo::SCHEMES).unwrap();
+    let target = ServerTarget::at(url.clone(), vec![unreachable, address]);
+    assert_eq!(target.url(), Some(&url));
     assert_eq!(target.addresses(), [unreachable, address]);
     assert_eq!(target.address(), unreachable);
     let outcome = prepare::<ServerCase<Echo>>(crate::suite::cases::echoes_a_line())
@@ -132,21 +136,85 @@ fn connects_to_the_first_address_that_accepts() {
         .run(target)
         .into_outcome();
     assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
-    let neither = ServerTarget::resolve(&[unreachable, unreachable][..]).unwrap();
+    let neither = ServerTarget::at(url.clone(), vec![unreachable, unreachable]);
     let outcome = prepare::<ServerCase<Echo>>(server("unreached").steps([connect()]))
         .unwrap()
         .run(neither)
         .into_outcome();
     assert!(
         reason(&outcome).contains(&format!(
-            "connecting to {unreachable} or {unreachable}: observed "
+            "connecting to echo://localhost/ at {unreachable} or {unreachable}: observed "
         )),
         "{}",
         reason(&outcome)
     );
-    assert_eq!(
-        ServerTarget::resolve(&[][..]).unwrap_err().to_string(),
-        "the name resolves to no address"
+    assert!(
+        catch_unwind(|| ServerTarget::at(url.clone(), Vec::new()))
+            .unwrap_err()
+            .downcast_ref::<&str>()
+            .is_some_and(|message| message.contains("needs an address"))
+    );
+}
+
+#[test]
+fn sends_the_authority_and_request_target_of_the_servers_url() {
+    let sent = |target: ServerTarget| {
+        let outcome = prepare::<ServerCase<Echo>>(
+            server("targets").steps([open(Hello::default()), send(Frame::Target)]),
+        )
+        .unwrap()
+        .run(target)
+        .into_outcome();
+        assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+        outcome.transcript.to_string()
+    };
+    let url = |text: &str| ServerUrl::parse(text, Echo::SCHEMES).unwrap();
+    // A server named by its address alone is requested at `/`, with the address as the authority.
+    let address = tcp::serve(Behaviour::default());
+    let transcript = sent(ServerTarget::new(address));
+    assert!(
+        transcript.contains(&format!(": \"{address} /\\n\"")),
+        "{transcript}"
+    );
+    // A server named by its URL is requested as the URL says, at the addresses its host resolves to.
+    let address = tcp::serve(Behaviour::default());
+    let named = format!("echo://localhost:{}/chat?room=1", address.port());
+    let transcript = sent(ServerTarget::resolve(url(&named)).unwrap());
+    assert!(
+        transcript.contains(&format!(
+            ": \"localhost:{} /chat?room=1\\n\"",
+            address.port()
+        )),
+        "{transcript}"
+    );
+    // The scheme's default port is left out of the authority.
+    let transcript = sent(ServerTarget::at(
+        url("echo://example.com:7"),
+        vec![tcp::serve(Behaviour::default())],
+    ));
+    assert!(
+        transcript.contains(": \"example.com /\\n\""),
+        "{transcript}"
+    );
+    assert!(ServerTarget::resolve(url("echo://nowhere.invalid/")).is_err());
+}
+
+#[cfg(feature = "tls")]
+#[test]
+fn fails_a_server_named_by_a_scheme_of_tls_without_it() {
+    let outcome = prepare::<ServerCase<Echo>>(server("unreached").steps([connect()]))
+        .unwrap()
+        .run(ServerTarget::at(
+            ServerUrl::parse("echos://localhost/", Echo::SCHEMES).unwrap(),
+            vec![tcp::serve(Behaviour::default())],
+        ))
+        .into_outcome();
+    assert!(
+        reason(&outcome).contains(
+            "connecting to echos://localhost/: expected TLS, given by `ServerTarget::tls`, as the scheme `echos` says, observed none"
+        ),
+        "{}",
+        reason(&outcome)
     );
 }
 
