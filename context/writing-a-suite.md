@@ -88,7 +88,7 @@ pub fn echoes_a_line() -> Case<Lines> {
 assert_eq!(echoes_a_line().identifier(), "echoes_a_line");
 ```
 
-A case's origin names where it comes from, its specification by default, or an upstream suite or corpus with `Origin::upstream`, as a ported Autobahn case gives its identifier. A case the model cannot express is written as a function over the `Session`, with the reason, and is exported with its metadata only.
+A case's identifier is unique among the suite's cases of its role, since a case is named by its role and identifier: a suite that runs an upstream case in both roles, as Autobahn's are, gives both copies upstream's name, and an implementation invokes each role's test macro in a module of its own. A case's origin names where it comes from, its specification by default, or an upstream suite or corpus with `Origin::upstream`, as a ported Autobahn case gives its identifier. A case the model cannot express is written as a function over the `Session`, with the reason, and is exported with its metadata only.
 
 ## Case lists and tests
 

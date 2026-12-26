@@ -428,7 +428,12 @@ fn refuses_expectations_that_are_not_well_formed() {
     );
     assert_eq!(
         refusal("unknown.json", Some(r#"{"nothing": {"failing": "x"}}"#)),
-        "the implementation's expectations do not match the suite\n  `nothing` names no case of the suite"
+        "the expectations for a server target, which name the suite's server cases\n  the implementation's expectations do not match the suite\n    `nothing` names no case of the suite"
+    );
+    // A server run's expectations name server cases, not client cases.
+    assert_eq!(
+        refusal("client.json", Some(r#"{"pings": {"failing": "x"}}"#)),
+        "the expectations for a server target, which name the suite's server cases\n  the implementation's expectations do not match the suite\n    `pings` names no case of the suite"
     );
 }
 
@@ -491,7 +496,7 @@ fn refuses_arguments_it_does_not_accept() {
     );
     assert_eq!(
         error(&["run", "--case", "echoes_a_line", "--", "client"]),
-        "`--case echoes_a_line`: expected a client case, as the target is a client, observed a server case"
+        "`--case echoes_a_line`: expected a client case, as the target is a client, observed only a server case"
     );
     assert_eq!(
         error(&[
@@ -1100,6 +1105,97 @@ fn compares_every_case_ported_from_an_upstream_case() {
                 "1 disagreement with Echo suite\n4.1: fail here, pass upstream; accepts {three} here, other upstream\n"
             )
         )
+    );
+}
+
+/// The echo suite's cases, with a client case sharing a server case's identifier, as a suite running an upstream case in both roles has.
+fn shared() -> Vec<Case<Echo>> {
+    let mut cases = crate::suite::server_cases();
+    cases.push(
+        Case::client("echoes_a_line")
+            .reference(Section::new("Echo", "5"), Level::Must, "x")
+            .steps([
+                open(Hello::default()),
+                expect(Pattern::Line("ping")),
+                send(Frame::Line("pong")),
+                expect_report(Pattern::Reported("pong")),
+            ]),
+    );
+    cases
+}
+
+#[test]
+fn names_a_case_by_its_role_and_identifier() {
+    let runner = Runner::new(shared).client_report(report);
+    let files = directory("shared");
+    let (report, expectations) = (path(&files, "report.jsonl"), path(&files, "expect.json"));
+    // The expectations of each run name the case of its target's role.
+    std::fs::write(
+        &expectations,
+        r#"{"echoes_a_line": {"failing": "truncates its replies"}}"#,
+    )
+    .unwrap();
+    let address = tcp::serve_each(Behaviour {
+        truncates: true,
+        ..Behaviour::default()
+    })
+    .to_string();
+    let (result, summary) = execute_with(
+        &runner,
+        &[
+            "run",
+            "--server",
+            &address,
+            "--case",
+            "echoes_a_line",
+            "--expect",
+            &expectations,
+            "--report",
+            &report,
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
+    let server = records(&report);
+    assert_eq!(server.len(), 2);
+    assert_eq!(
+        (&server[1]["role"], &server[1]["verdict"]["kind"]),
+        (&Json::from("server"), &Json::from("fail"))
+    );
+    let (result, summary) = execute_with(
+        &runner,
+        &[
+            "run",
+            "--case",
+            "echoes_a_line",
+            "--report",
+            &report,
+            "--",
+            "bash",
+            "-c",
+            CLIENT,
+            "bash",
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
+    let client = records(&report);
+    assert_eq!(client.len(), 2);
+    assert_eq!(
+        (&client[1]["role"], &client[1]["verdict"]["kind"]),
+        (&Json::from("client"), &Json::from("pass"))
+    );
+    let twice = Runner::new(|| {
+        vec![
+            Case::server("twice"),
+            Case::client("twice"),
+            Case::server("twice"),
+        ]
+    });
+    assert_eq!(
+        execute_with(&twice, &["run", "--server", "127.0.0.1:1"])
+            .0
+            .unwrap_err()
+            .to_string(),
+        "the suite's case identifiers\n  `twice` names more than one server case"
     );
 }
 

@@ -13,7 +13,7 @@
 //!
 //! Its commands:
 //!
-//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
+//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. A case is named by its role and identifier, so `--case NAME` and the expectations name cases of the target's role, and a server case and a client case may share an identifier. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
 //! - `list` prints the suite's cases with their references, steps and accepted alternatives, without running them.
 //! - `export` writes the cases in the language-independent form of [`export`](crate::export).
 //! - `compare UPSTREAM REPORT UPSTREAM_REPORT` reads upstream's report with the suite's reader for it and lists every case on which the two disagree, mapping cases by origin.
@@ -39,6 +39,7 @@ use crate::{
 use configuration::{Configuration, Target};
 use report::CaseResult;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
@@ -236,26 +237,41 @@ where
         let declaration = Declaration::new(features, expected);
         let cases = (self.cases)();
         check_identifiers(&cases)?;
-        declaration.check_cases(&cases)?;
         let role = match &configuration.target {
             Target::Server { .. } => Role::Server,
             Target::Client(_) => Role::Client,
         };
+        // A case is named by its role and identifier, and a run names the cases of its target's role.
         for name in &configuration.cases {
-            match cases.iter().find(|case| case.identifier() == name) {
+            let roles: Vec<Role> = cases
+                .iter()
+                .filter(|case| case.identifier() == name)
+                .map(|case| case.metadata().role)
+                .collect();
+            match roles.first() {
                 None => {
                     return Err(Reason::new(format!(
                         "`--case {name}` names no case of the suite"
                     )));
                 }
-                Some(case) if case.metadata().role != role => {
+                Some(other) if !roles.contains(&role) => {
                     return Err(Reason::new(format!("`--case {name}`"))
                         .with_expected(format!("a {role} case, as the target is a {role}"))
-                        .with_observed(format!("a {} case", case.metadata().role)));
+                        .with_observed(format!("only a {other} case")));
                 }
                 Some(_) => {}
             }
         }
+        let cases: Vec<Case<P>> = cases
+            .into_iter()
+            .filter(|case| case.metadata().role == role)
+            .collect();
+        declaration.check_cases(&cases).map_err(|problems| {
+            Reason::new(format!(
+                "the expectations for a {role} target, which name the suite's {role} cases"
+            ))
+            .with_nested(problems)
+        })?;
         if role == Role::Client && self.client_report.is_none() {
             return Err(Reason::new("a client under test").with_expected(
                 "a suite whose runner reads clients' reports, with `client_report`",
@@ -280,12 +296,11 @@ where
         let mut written = write(report::header(P::NAME, configuration, &declared));
         let mut results = Vec::new();
         for case in cases.into_iter().filter(|case| {
-            case.metadata().role == role
-                && (configuration.cases.is_empty()
-                    || configuration
-                        .cases
-                        .iter()
-                        .any(|name| name == case.identifier()))
+            configuration.cases.is_empty()
+                || configuration
+                    .cases
+                    .iter()
+                    .any(|name| name == case.identifier())
         }) {
             if written.is_err() {
                 break;
@@ -419,11 +434,18 @@ where
     }
 }
 
-/// Refuses cases whose identifiers could not name a test, nor so a transcript's file.
+/// Refuses cases whose identifiers could not name a test, nor so a transcript's file, and cases that share both role and identifier, as a case is named by the two. Cases of different roles may share an identifier, as Autobahn's cases do.
 fn check_identifiers<P: Protocol>(cases: &[Case<P>]) -> Result<(), Reason> {
     let mut problems = Reason::new("the suite's case identifiers");
+    let mut named = HashSet::with_capacity(cases.len());
     for case in cases {
         let identifier = case.identifier();
+        let role = case.metadata().role;
+        if !named.insert((role, identifier)) {
+            problems.push(Reason::new(format!(
+                "`{identifier}` names more than one {role} case"
+            )));
+        }
         let mut characters = identifier.chars();
         let valid = characters
             .next()

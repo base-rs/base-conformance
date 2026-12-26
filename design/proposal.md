@@ -211,7 +211,7 @@ Decided by the user on 2026-12-26, as [question 3](#open-questions) records: cas
 
 **The case model.** The core defines the case model once, as Rust types, and each suite adds its protocol's frames and observations to it. A case is a value of these types:
 
-- **Identifier.** A name, unique in its suite, used as the generated test's name.
+- **Identifier.** A name, unique among the suite's cases of the same role, used as the generated test's name. A case is named by its role and identifier, so a suite that runs an upstream case in both roles, as Autobahn's are, gives both copies upstream's name; the runner's `--case` and expectations name the cases of the run's role, and its report, listing and export give each case's role.
 - **Reference.** The document and section it checks, such as RFC 6455 section 5.5, the requirement's text, and its level, `MUST`, `SHOULD` or `MAY`, as RFC 2119 defines them. A case checking behaviour no requirement states, such as a close reason's echo, is informational.
 - **Role.** Whether the implementation under test is the server or the client. Suites generate server and client tests separately.
 - **Origin.** Base, or the imported case it ports, such as Autobahn 5.1 or h2spec `http2/6.9.2/1`.

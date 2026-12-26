@@ -54,7 +54,7 @@ pub struct Case<P: Protocol> {
 }
 
 impl<P: Protocol> Case<P> {
-    /// A case for the implementation in `role`, named `identifier`, unique in its suite and used as its test's name.
+    /// A case for the implementation in `role`, named `identifier`, unique among the suite's cases of that role and used as its test's name. A server case and a client case may share an identifier, as the same upstream case run in both roles does: a case is named by its role and identifier.
     pub fn new(identifier: impl Into<Cow<'static, str>>, role: Role) -> Self {
         Self {
             metadata: Metadata {
@@ -130,7 +130,7 @@ impl<P: Protocol> Case<P> {
         self
     }
 
-    /// The case's name, unique in its suite.
+    /// The case's name, unique among the suite's cases of its role.
     pub fn identifier(&self) -> &str {
         &self.metadata.identifier
     }

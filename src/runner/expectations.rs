@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! The runner's expectations file: the verdicts other than a pass an implementation expects, each with its reason, as the suite macros' `expect` entries give them.
+//! The runner's expectations file: the verdicts other than a pass an implementation expects, each with its reason, as the suite macros' `expect` entries give them, naming cases of the run's role.
 //!
 //! ```json
 //! {"answers_size": {"non_strict": "answers SIZE? late"}, "echoes_a_line": {"failing": "reverses each line"}}
