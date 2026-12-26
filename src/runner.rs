@@ -236,7 +236,7 @@ where
         let declaration = Declaration::new(features, expected);
         let cases = (self.cases)();
         check_identifiers(&cases)?;
-        declaration.check(&cases)?;
+        declaration.check_cases(&cases)?;
         let role = match &configuration.target {
             Target::Server { .. } => Role::Server,
             Target::Client(_) => Role::Client,

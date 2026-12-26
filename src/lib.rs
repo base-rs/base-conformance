@@ -76,7 +76,7 @@ pub use alternative::{Alternative, on, on_closed};
 pub use applicability::Applicability;
 pub use body::Body;
 pub use captures::Captures;
-pub use case::Case;
+pub use case::{Case, CaseBuilder};
 pub use case_run::CaseRun;
 pub use closure::Closure;
 pub use completed::Completed;

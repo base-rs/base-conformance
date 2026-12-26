@@ -3,10 +3,10 @@
 
 //! What the macros' expansions call. Not part of the interface.
 
-use crate::{Applicability, Case, CaseRun, Completed, Declaration, Prepare, Protocol};
+use crate::{Applicability, Case, CaseBuilder, CaseRun, Completed, Declaration, Prepare, Protocol};
 
-/// Checks the expectations of a generated suite against its cases, every one of them built, failing the generated `listed_verdicts` test with every problem found.
-pub fn check<P: Protocol>(declaration: &Declaration<P::Feature>, cases: &[Case<P>]) {
+/// Checks the expectations of a generated suite against its case names, failing the generated `listed_verdicts` test with every problem found.
+pub fn check<P: Protocol>(declaration: &Declaration<P::Feature>, cases: &[(&str, CaseBuilder<P>)]) {
     if let Err(problems) = declaration.check(cases) {
         panic!("{problems}");
     }

@@ -193,10 +193,10 @@ fn fails_a_case_that_cannot_be_prepared() {
 
 #[test]
 fn checks_listed_verdicts_against_the_suite() {
-    let cases = &[
-        cases::echoes_a_line(),
-        cases::upper_case(),
-        cases::declines_upper(),
+    let cases: &[(&str, CaseBuilder<Echo>)] = &[
+        ("echoes_a_line", cases::echoes_a_line),
+        ("upper_case", cases::upper_case),
+        ("declines_upper", cases::declines_upper),
     ];
     let declaration = declaration(
         &[Feature::Upper],
@@ -215,7 +215,10 @@ fn checks_listed_verdicts_against_the_suite() {
         "the implementation's expectations do not match the suite\n  `echoes_a_line` is listed without a reason\n  `echoes_a_line` is listed more than once\n  `missing` names no case of the suite\n  `declines_upper` names a case that does not apply to the implementation\n    checks that upper is declined, and the implementation declares it"
     );
     let duplicated = Declaration::<Feature>::new([], []);
-    let twice = &[cases::echoes_a_line(), cases::echoes_a_line()];
+    let twice: &[(&str, CaseBuilder<Echo>)] = &[
+        ("echoes_a_line", cases::echoes_a_line),
+        ("echoes_a_line", cases::echoes_a_line),
+    ];
     assert_eq!(
         duplicated.check(twice).unwrap_err().to_string(),
         "the implementation's expectations do not match the suite\n  the suite names more than one case `echoes_a_line`"
@@ -223,6 +226,20 @@ fn checks_listed_verdicts_against_the_suite() {
     let message = failure(|| check(&duplicated, twice));
     assert!(message.ends_with("the suite names more than one case `echoes_a_line`"));
     check(&duplicated, &twice[..1]);
+    let misnamed: &[(&str, CaseBuilder<Echo>)] = &[("echoes", cases::echoes_a_line)];
+    assert_eq!(
+        duplicated.check(misnamed).unwrap_err().to_string(),
+        "the implementation's expectations do not match the suite\n  the case listed as `echoes` is named `echoes_a_line`; a case's identifier must be its name in the list"
+    );
+    // Every case is built, listed or not.
+    let unbuildable: &[(&str, CaseBuilder<Echo>)] = &[
+        ("echoes_a_line", cases::echoes_a_line),
+        ("unbuildable", || panic!("the case does not build")),
+    ];
+    assert_eq!(
+        failure(|| check(&duplicated, unbuildable)),
+        "the case does not build"
+    );
     let unimplemented = Declaration::new([], [ExpectedVerdict::failing("upper_case", "x")]);
     assert!(
         unimplemented
