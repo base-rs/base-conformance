@@ -14,50 +14,92 @@
 //! Suites live with their protocols, such as `base-http-websocket-conformance` in base-http; see the [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md).
 #![forbid(unsafe_code)]
 
+mod alternative;
+mod applicability;
+mod body;
 mod capture;
 mod case;
+mod closure;
 mod corpus_file;
 mod declaration;
 mod encoder;
+mod event;
 mod exchange;
+mod expect;
+mod expected;
+mod expected_verdict;
 #[cfg(feature = "export")]
 pub mod export;
+mod feature;
+mod feature_condition;
+mod function;
+mod level;
 mod macros;
+mod metadata;
 #[cfg(feature = "network")]
 pub mod network;
+mod origin;
+mod otherwise;
+mod pattern;
+mod payload;
+mod progress;
 mod protocol;
 mod reason;
+mod reference;
+mod role;
 mod run;
 #[cfg(feature = "runner")]
 pub mod runner;
+mod section;
 mod session;
 mod step;
+mod then;
 mod transcript;
+mod transmission;
 mod verdict;
 
 #[doc(hidden)]
 #[path = "private.rs"]
 pub mod __private;
 
+pub use alternative::{Alternative, on, on_closed};
+pub use applicability::Applicability;
+pub use body::Body;
 pub use capture::{Captures, Integer, Value};
-pub use case::{
-    Body, Case, CaseBuilder, FeatureCondition, Function, Level, Metadata, Origin, Reference,
-    Section,
-};
+pub use case::{Case, CaseBuilder};
+pub use closure::Closure;
 pub use corpus_file::CorpusFile;
-pub use declaration::{Applicability, Declaration, ExpectedVerdict};
+pub use declaration::Declaration;
 pub use encoder::Encoder;
+pub use event::Event;
 pub use exchange::{Deadline, Exchange, SendError};
-pub use protocol::{Closure, Event, Feature, NoFeature, Pattern, Progress, Protocol, Role};
+pub use expect::Expect;
+pub use expected::Expected;
+pub use expected_verdict::ExpectedVerdict;
+pub use feature::{Feature, NoFeature};
+pub use feature_condition::FeatureCondition;
+pub use function::Function;
+pub use level::Level;
+pub use metadata::Metadata;
+pub use origin::Origin;
+pub use otherwise::Otherwise;
+pub use pattern::Pattern;
+pub use payload::Payload;
+pub use progress::Progress;
+pub use protocol::Protocol;
 pub use reason::Reason;
+pub use reference::Reference;
+pub use role::Role;
 pub use run::{CaseRun, Completed, Outcome, Prepare};
+pub use section::Section;
 pub use session::{Flow, Session};
 pub use step::{
-    Alternative, Expect, Expected, Otherwise, Payload, Step, Then, Transmission, capture,
-    close_sending, connect, earn, end, expect, expect_closed, expect_nothing_for, expect_report,
-    milliseconds, on, on_closed, open, proceed, seconds, send, send_bytes, transmit, wait, within,
+    Step, capture, close_sending, connect, expect, expect_closed, expect_nothing_for,
+    expect_report, milliseconds, open, seconds, send, send_bytes, transmit, wait, within,
 };
+pub use then::{Then, earn, end, proceed};
 pub use transcript::{Entry, Record, Transcript};
+pub use transmission::Transmission;
 pub use verdict::{Verdict, VerdictKind};
 
 #[cfg(doctest)]

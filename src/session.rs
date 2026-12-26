@@ -1,7 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use crate::step::{Alternatives, Seconds};
+use crate::expect::Alternatives;
+use crate::step::Seconds;
 use crate::transcript::EventDescription;
 use crate::{
     Alternative, Body, Captures, Case, Event, Exchange, Expect, Expected, Level, Otherwise,

@@ -2,9 +2,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 use crate::{
-    CaseBuilder, Feature, FeatureCondition, Metadata, Protocol, Reason, Verdict, VerdictKind,
+    Applicability, CaseBuilder, ExpectedVerdict, Feature, FeatureCondition, Metadata, Protocol,
+    Reason, Verdict, VerdictKind,
 };
-use std::borrow::Cow;
 
 /// What an implementation declares to a suite: the optional features it supports, and the verdicts other than a pass it expects, each with its reason.
 ///
@@ -167,65 +167,4 @@ impl<F: Feature> Declaration<F> {
             Err(problems)
         }
     }
-}
-
-/// A verdict other than a pass that an implementation expects for one case, with its reason.
-///
-/// A suite macro's `expect` entries are `name: non_strict("reason")` or `name: failing("reason")`:
-///
-/// ```
-/// let entry = base_conformance::__expected_verdict!(answers_size: non_strict("answers SIZE? late"));
-/// assert_eq!(entry, base_conformance::ExpectedVerdict::non_strict("answers_size", "answers SIZE? late"));
-/// ```
-///
-/// An entry cannot mark a case unimplemented. An implementation says it does not support a feature by not declaring it, so the macro refuses the entry:
-///
-/// ```compile_fail
-/// let entry = base_conformance::__expected_verdict!(upper_case: unimplemented("no upper case"));
-/// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExpectedVerdict {
-    /// The case's identifier.
-    pub case: Cow<'static, str>,
-    /// The verdict expected: non-strict or fail.
-    pub verdict: VerdictKind,
-    /// Why, recorded where the deviation from strict grading is made.
-    pub reason: Cow<'static, str>,
-}
-
-impl ExpectedVerdict {
-    /// The case named `case` is expected to be non-strict, for `reason`.
-    pub fn non_strict(
-        case: impl Into<Cow<'static, str>>,
-        reason: impl Into<Cow<'static, str>>,
-    ) -> Self {
-        Self {
-            case: case.into(),
-            verdict: VerdictKind::NonStrict,
-            reason: reason.into(),
-        }
-    }
-
-    /// The case named `case` is expected to fail, for `reason`.
-    pub fn failing(
-        case: impl Into<Cow<'static, str>>,
-        reason: impl Into<Cow<'static, str>>,
-    ) -> Self {
-        Self {
-            case: case.into(),
-            verdict: VerdictKind::Fail,
-            reason: reason.into(),
-        }
-    }
-}
-
-/// Whether a case runs for an implementation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Applicability {
-    /// The case runs.
-    Applicable,
-    /// The case needs a feature the implementation does not declare: it is not run, and is reported unimplemented.
-    Unimplemented(Reason),
-    /// The case checks that a feature is declined, and the implementation declares it: it is not run.
-    NotApplicable(Reason),
 }
