@@ -22,6 +22,8 @@ pub struct Behaviour {
     pub stalls: bool,
     /// Closes its sending direction after its welcome, and holds the connection open without reading.
     pub half_closes: bool,
+    /// Sends without end after its welcome, and never reads.
+    pub floods: bool,
 }
 
 /// Serves one connection on loopback, returning the server's address.
@@ -32,6 +34,10 @@ pub fn serve(behaviour: Behaviour) -> SocketAddr {
         let (mut stream, _) = listener.accept().unwrap();
         if behaviour.resets {
             let _ = stream.read(&mut [0]);
+        } else if behaviour.floods {
+            let _ = stream.write_all(b"WELCOME\n");
+            let chunk = vec![b'x'; 1024 * 1024];
+            while stream.write_all(&chunk).is_ok() {}
         } else if behaviour.stalls || behaviour.half_closes {
             let _ = stream.write_all(b"WELCOME\n");
             if behaviour.half_closes {

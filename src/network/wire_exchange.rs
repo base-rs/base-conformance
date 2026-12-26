@@ -19,6 +19,9 @@ use super::TlsServer;
 /// How much the peer asks the socket for in one read.
 const READ_SIZE: usize = 64 * 1024;
 
+/// The size of what the implementation sends that the peer holds unread while it writes, after which it stops reading until its write is done, so that an implementation which sends without end cannot exhaust its memory; an implementation that will not read until the peer reads then fails the write.
+const BUFFER_LIMIT: usize = 64 * 1024 * 1024;
+
 /// How long the peer sleeps between attempts to accept the client under test.
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
 
@@ -210,11 +213,13 @@ impl<P: WireProtocol> WireExchange<P> {
                         recorded = written;
                     }
                     let mut arrived = false;
-                    while self.closed.is_none() && self.read(None, transcript) == Arrival::Something
-                    {
+                    let open = |exchange: &Self| {
+                        exchange.closed.is_none() && exchange.buffer.len() < BUFFER_LIMIT
+                    };
+                    while open(self) && self.read(None, transcript) == Arrival::Something {
                         arrived = true;
                     }
-                    if self.closed.is_some() {
+                    if !open(self) {
                         std::thread::sleep(TURN);
                     } else if !arrived {
                         self.read(Some(Instant::now() + TURN), transcript);

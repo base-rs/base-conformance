@@ -12,7 +12,7 @@ pub trait Exchange<P: Protocol> {
     ///
     /// # Errors
     ///
-    /// When the transport cannot be opened, which ends the case with the verdict of its requirement.
+    /// When the transport cannot be opened, which fails the case whatever the level of its requirement, since it cannot check what it states.
     fn connect(&mut self, transcript: &mut Transcript<P>) -> Result<(), Reason>;
 
     /// Sends what `transmission` holds, resolving the captures its frames use.

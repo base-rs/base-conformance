@@ -13,7 +13,7 @@
 //!
 //! Its commands:
 //!
-//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
+//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript. It prints a summary by verdict, and fails when any verdict is not the one expected.
 //! - `list` prints the suite's cases with their references, steps and accepted alternatives, without running them.
 //! - `export` writes the cases in the language-independent form of [`export`](crate::export).
 //! - `compare UPSTREAM REPORT UPSTREAM_REPORT` reads upstream's report with the suite's reader for it and lists every case on which the two disagree, mapping cases by origin.
@@ -42,7 +42,7 @@ use std::fs;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub use client_output::ClientOutput;
 pub use disagreement::Disagreement;
@@ -182,11 +182,12 @@ where
             .iter()
             .find(|(name, _)| name == upstream)
             .map(|&(_, describe)| {
-                move |identifier: &str| {
+                move |role: Role, identifier: &str| {
                     let ported: Vec<&Case<P>> = cases
                         .iter()
                         .filter(|case| {
-                            matches!(&case.metadata().origin, Origin::Upstream { upstream: name, identifier: ported } if *name == **upstream && ported == identifier)
+                            case.metadata().role == role
+                                && matches!(&case.metadata().origin, Origin::Upstream { upstream: name, identifier: ported } if *name == **upstream && ported == identifier)
                         })
                         .collect();
                     describe(&ported)
@@ -199,7 +200,7 @@ where
             &reader(&read(upstream_report)?)?,
             describe
                 .as_ref()
-                .map(|describe| describe as &dyn Fn(&str) -> String),
+                .map(|describe| describe as comparison::Describe<'_>),
         )?;
         let mut text = format!("{} disagreements with {upstream}\n", disagreements.len());
         for disagreement in &disagreements {
@@ -271,7 +272,7 @@ where
                 .write_all(text.as_bytes())
                 .map_err(|error| Reason::new("writing the report").with_observed(error))
         };
-        // A failure to write the report is returned once the run ends, and no later record is written.
+        // A failure to write the report stops the run, which returns it.
         let mut written = write(report::header(P::NAME, configuration, &declared));
         let mut results = Vec::new();
         for case in cases.into_iter().filter(|case| {
@@ -282,6 +283,9 @@ where
                         .iter()
                         .any(|name| name == case.identifier()))
         }) {
+            if written.is_err() {
+                break;
+            }
             let result = self.run_case(
                 case,
                 &declaration,
@@ -348,18 +352,22 @@ where
                 });
                 result.duration = Some(start.elapsed());
                 result.unexpected = declaration.grade(&identifier, &outcome.verdict).err();
-                let transcript = outcome.transcript.to_string();
-                if let Some(directory) = &configuration.transcripts {
-                    let path = directory.join(format!("{identifier}.txt"));
-                    fs::create_dir_all(directory)
-                        .and_then(|()| fs::write(&path, &transcript))
-                        .map_err(|error| {
-                            Reason::new(format!("writing the transcript to {}", path.display()))
-                                .with_observed(error)
-                        })?;
-                    result.transcript_path = Some(path);
+                // The transcript is kept for the JUnit report only when it shows a failure.
+                let kept = configuration.junit.is_some() && result.unexpected.is_some();
+                if configuration.transcripts.is_some() || kept {
+                    let transcript = outcome.transcript.to_string();
+                    if let Some(directory) = &configuration.transcripts {
+                        let path = directory.join(format!("{identifier}.txt"));
+                        fs::create_dir_all(directory)
+                            .and_then(|()| fs::write(&path, &transcript))
+                            .map_err(|error| {
+                                Reason::new(format!("writing the transcript to {}", path.display()))
+                                    .with_observed(error)
+                            })?;
+                        result.transcript_path = Some(path);
+                    }
+                    result.transcript = kept.then_some(transcript);
                 }
-                result.transcript = Some(transcript);
                 result.verdict = Some(outcome.verdict);
             }
         }
@@ -396,10 +404,10 @@ where
                 let report = self
                     .client_report
                     .expect("a runner of clients reads their reports");
-                let limit = configuration
-                    .client_time_limit
-                    .unwrap_or(P::TIMEOUT + Duration::from_secs(1));
-                case.run(|url| report(ClientOutput::run(command, url, limit)))
+                let limit = configuration.client_time_limit.unwrap_or(P::TIMEOUT);
+                case.run_watched(|url, peer_finished| {
+                    report(ClientOutput::run(command, url, peer_finished, limit))
+                })
             }
         }
     }

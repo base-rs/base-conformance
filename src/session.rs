@@ -1,9 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+use crate::transcript::EventDescription;
 use crate::expect::Alternatives;
 use crate::step::Seconds;
-use crate::transcript::EventDescription;
 use crate::{
     Alternative, Body, Captures, Case, Event, Exchange, Expect, Expected, Level, Otherwise,
     Pattern, Progress, Protocol, Reason, Record, Role, SendError, Step, Then, Transcript, Verdict,
@@ -78,11 +78,16 @@ impl<'e, P: Protocol> Session<'e, P> {
         self.transcript
     }
 
-    /// The next event within `duration`, recorded in the transcript, or `None` when nothing arrives in time, or before the case has connected. For fallback cases.
+    /// The next event within `duration`, recorded in the transcript, or `None` when nothing arrives in time. For fallback cases.
+    ///
+    /// # Panics
+    ///
+    /// Before the case has connected, which is a mistake in the case: nothing could arrive, and a case that expects nothing would pass without a connection.
     pub fn receive(&mut self, duration: std::time::Duration) -> Option<&Event<P>> {
-        if !self.exchange.connected() {
-            return None;
-        }
+        assert!(
+            self.exchange.connected(),
+            "`receive` follows a step that connects"
+        );
         let deadline = self.exchange.deadline(duration);
         let event = self.exchange.receive(&deadline, &mut self.transcript)?;
         let at = self.exchange.elapsed();

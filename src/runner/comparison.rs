@@ -4,8 +4,11 @@
 //! The comparison of a runner's report with upstream's, by origin.
 
 use super::{Disagreement, UpstreamVerdict, VERSION};
-use crate::{Reason, VerdictKind};
+use crate::{Reason, Role, VerdictKind};
 use serde_json::Value as Json;
+
+/// What the ported cases of an upstream case, by upstream's identifier, accept against a target of the role.
+pub(super) type Describe<'a> = &'a dyn Fn(Role, &str) -> String;
 
 /// The kind of the verdict named `name` in a report.
 fn kind(name: &str) -> Option<VerdictKind> {
@@ -26,28 +29,35 @@ struct Ported {
     verdict: Option<VerdictKind>,
 }
 
-/// Checks that `header`, the first record of a report, is the header of a whole run of `suite` in this version of the report.
-fn check_header(suite: &str, header: Option<&Json>) -> Result<(), Reason> {
+/// Checks that `header`, the first record of a report, is the header of a whole run of `suite` in this version of the report, returning the role of the target it ran against.
+fn check_header(suite: &str, header: Option<&Json>) -> Result<Role, Reason> {
     let problem = || {
         Reason::new("the report's header").with_expected(format!(
-            "a `run` record of the suite `{suite}`, version {VERSION}"
+            "a `run` record of the suite `{suite}`, version {VERSION}, against a server or a client"
         ))
     };
     let header = header.ok_or_else(|| problem().with_observed("an empty report"))?;
-    if header["record"] != "run" || header["suite"] != suite || header["version"] != VERSION {
-        return Err(problem().with_observed(header));
-    }
+    let role = [Role::Server, Role::Client]
+        .into_iter()
+        .find(|role| header["target"]["role"] == role.name());
+    let role = role
+        .filter(|_| {
+            header["record"] == "run" && header["suite"] == suite && header["version"] == VERSION
+        })
+        .ok_or_else(|| problem().with_observed(header))?;
     if header["partial"] == true {
         return Err(Reason::new(
             "the report is partial: only the cases named by `--case` ran, so it is not evidence to compare",
         ));
     }
-    Ok(())
+    Ok(role)
 }
 
 /// The verdicts of the cases in `report`, a runner's JSON Lines report of `suite`, that were ported from `upstream`, by upstream's identifier in the order each first appears, the worst of them for an upstream case ported as several.
-fn ported(suite: &str, upstream: &str, report: &str) -> Result<Vec<Ported>, Reason> {
+/// The role of the report's target comes first.
+fn ported(suite: &str, upstream: &str, report: &str) -> Result<(Role, Vec<Ported>), Reason> {
     let mut ported: Vec<Ported> = Vec::new();
+    let mut role = Role::Server;
     if report.is_empty() {
         check_header(suite, None)?;
     }
@@ -56,7 +66,7 @@ fn ported(suite: &str, upstream: &str, report: &str) -> Result<Vec<Ported>, Reas
         let record: Json =
             serde_json::from_str(line).map_err(|error| problem().with_observed(error))?;
         if index == 0 {
-            check_header(suite, Some(&record))?;
+            role = check_header(suite, Some(&record))?;
             continue;
         }
         let origin = &record["origin"];
@@ -92,18 +102,18 @@ fn ported(suite: &str, upstream: &str, report: &str) -> Result<Vec<Ported>, Reas
             }),
         }
     }
-    Ok(ported)
+    Ok((role, ported))
 }
 
-/// Every case on which `report`, a report of `suite`, and upstream's `verdicts` disagree, upstream's cases in their order, then the ported cases upstream's report does not have. `accepts` describes what the ported cases of an upstream case accept, when the suite compares that.
+/// Every case on which `report`, a report of `suite`, and upstream's `verdicts` disagree, upstream's cases in their order, then the ported cases upstream's report does not have. `accepts` describes what the ported cases of an upstream case for the report's role accept, when the suite compares that.
 pub(super) fn compare(
     suite: &str,
     upstream: &str,
     report: &str,
     verdicts: &[UpstreamVerdict],
-    accepts: Option<&dyn Fn(&str) -> String>,
+    accepts: Option<Describe<'_>>,
 ) -> Result<Vec<Disagreement>, Reason> {
-    let ported = ported(suite, upstream, report)?;
+    let (role, ported) = ported(suite, upstream, report)?;
     let mut disagreements = Vec::new();
     for verdict in verdicts {
         let ours = ported
@@ -112,7 +122,7 @@ pub(super) fn compare(
             .and_then(|ported| ported.verdict);
         let accepts = accepts
             .zip(verdict.accepts.as_ref())
-            .map(|(describe, theirs)| (describe(&verdict.identifier), theirs.clone()))
+            .map(|(describe, theirs)| (describe(role, &verdict.identifier), theirs.clone()))
             .filter(|(ours, theirs)| ours != theirs);
         if ours != Some(verdict.verdict) || accepts.is_some() {
             disagreements.push(Disagreement {

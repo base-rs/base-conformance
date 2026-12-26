@@ -10,7 +10,7 @@ use rustls::{ConnectionCommon, SideData};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::ops::DerefMut;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// TLS over a socket, driving rustls's connection directly rather than through its blocking stream, which reads and writes behind its caller: the wire exchange decides when the peer reads and when it writes.
 struct TlsTransport<C> {
@@ -20,24 +20,50 @@ struct TlsTransport<C> {
 
 /// Completes the TLS handshake before the case's first step after connecting, so that a failed handshake fails the connect step.
 pub(super) fn handshake<C, S>(
-    mut connection: C,
-    mut socket: TcpStream,
+    connection: C,
+    socket: TcpStream,
     timeout: Duration,
 ) -> Result<Box<dyn Transport>, Reason>
 where
     S: SideData,
     C: DerefMut<Target = ConnectionCommon<S>> + Send + 'static,
 {
-    socket
-        .set_read_timeout(Some(timeout))
-        .and_then(|()| {
-            while connection.is_handshaking() {
-                connection.complete_io(&mut socket)?;
+    let mut transport = TlsTransport { connection, socket };
+    // Each read waits only for what remains of `timeout`, so that an implementation trickling its handshake cannot hold the case past it.
+    let deadline = Instant::now() + timeout;
+    let late = || {
+        io::Error::new(
+            ErrorKind::TimedOut,
+            format!("not complete within {} ms", timeout.as_millis()),
+        )
+    };
+    let mut step = || {
+        transport.drain().and_then(|()| {
+            if !transport.connection.is_handshaking() {
+                return Ok(true);
             }
-            Ok(())
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or(io::Error::from(ErrorKind::TimedOut))
+                .and_then(|remaining| transport.socket.set_read_timeout(Some(remaining)))
+                .and_then(|()| transport.connection.read_tls(&mut transport.socket))
+                .map_err(|error| if blocked(&error) { late() } else { error })
+                .and_then(|read| {
+                    if read == 0 {
+                        return Err(ErrorKind::UnexpectedEof.into());
+                    }
+                    let processed = transport.connection.process_new_packets();
+                    // The alert TLS answers with for what it could not process goes out, as far as the socket takes it.
+                    let _ = transport.drain();
+                    processed
+                        .map(|_| false)
+                        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+                })
         })
-        .map_err(failure("the TLS handshake"))?;
-    Ok(Box::new(TlsTransport { connection, socket }))
+    };
+    while !step().map_err(failure("the TLS handshake"))? {}
+    Ok(Box::new(transport))
 }
 
 impl<C, S> TlsTransport<C>
@@ -81,19 +107,19 @@ where
         self.drain().map(|()| !self.connection.wants_write())
     }
 
+    /// Reads from the socket once, so that each read waits no longer than the caller's timeout: until a whole record has arrived, a read gives nothing and blocks, and the caller reads again by its own deadline.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        loop {
-            // None at close_notify; rustls reports a transport that closed without it as an unexpected end of the stream.
-            match self.connection.reader().read(buffer) {
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                read => return read,
-            }
-            self.connection.read_tls(&mut self.socket)?;
-            let processed = self.connection.process_new_packets();
-            // What TLS answers, such as an alert for what it could not process, goes out as far as the socket takes it now; a failure to write it shows on the next write.
-            let _ = self.drain();
-            processed.map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+        // None at close_notify; rustls reports a transport that closed without it as an unexpected end of the stream.
+        match self.connection.reader().read(buffer) {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            read => return read,
         }
+        self.connection.read_tls(&mut self.socket)?;
+        let processed = self.connection.process_new_packets();
+        // What TLS answers, such as an alert for what it could not process, goes out as far as the socket takes it now; a failure to write it shows on the next write.
+        let _ = self.drain();
+        processed.map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+        self.connection.reader().read(buffer)
     }
 
     fn close_notify(&mut self) {

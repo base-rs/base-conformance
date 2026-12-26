@@ -61,6 +61,14 @@ impl<P: WireProtocol> ClientCase<P> {
     ///
     /// The peer stops waiting for the client's connection once `client` has returned. A panic in `client`, or else in the peer, such as in the suite's patterns, is propagated once the peer has finished.
     pub fn run(self, client: impl FnOnce(&str) -> P::Report) -> Completed<P> {
+        self.run_watched(|url, _| client(url))
+    }
+
+    /// Runs the case as [`run`](Self::run) does, giving `client` as well whether the peer has finished interpreting the case, after which nothing the client does can change the verdict but its report.
+    pub(crate) fn run_watched(
+        self,
+        client: impl FnOnce(&str, &dyn Fn() -> bool) -> P::Report,
+    ) -> Completed<P> {
         let url = self.url();
         let finished = Arc::new(AtomicBool::new(false));
         let (reporter, reports) = mpsc::channel();
@@ -76,7 +84,7 @@ impl<P: WireProtocol> ClientCase<P> {
             let mut exchange = exchange;
             run.run(&mut exchange)
         });
-        let report = catch_unwind(AssertUnwindSafe(|| client(&url)));
+        let report = catch_unwind(AssertUnwindSafe(|| client(&url, &|| peer.is_finished())));
         finished.store(true, Ordering::Release);
         let panic = report
             .map(|report| {

@@ -631,6 +631,55 @@ fn starts_the_client_only_for_the_cases_that_apply_with_their_urls() {
 }
 
 #[test]
+fn lets_a_client_run_as_long_as_its_case_takes() {
+    // The peer waits longer than the protocol's timeout before it answers, as a case with a real wait does: the client is not stopped meanwhile.
+    let slow = Runner::new(|| {
+        vec![
+            Case::client("pings_slowly")
+                .reference(Section::new("Echo", "5"), Level::Must, "x")
+                .steps([
+                    open(Hello::default()),
+                    wait(milliseconds(3500)),
+                    expect(Pattern::Line("ping")),
+                    send(Frame::Line("pong")),
+                    expect_report(Pattern::Reported("pong")),
+                ]),
+        ]
+    })
+    .client_report(report);
+    let files = directory("slow");
+    let report = path(&files, "report.jsonl");
+    let (result, summary) = execute_with(
+        &slow,
+        &[
+            "run", "--report", &report, "--", "bash", "-c", CLIENT, "bash",
+        ],
+    );
+    assert_eq!(result, Ok(true), "{summary}");
+}
+
+#[test]
+fn stops_a_client_that_writes_more_than_the_runner_keeps() {
+    let files = directory("flood");
+    let report = path(&files, "report.jsonl");
+    let start = std::time::Instant::now();
+    let (result, _) = execute(&[
+        "run",
+        "--report",
+        &report,
+        "--case",
+        "pings",
+        "--",
+        "bash",
+        "-c",
+        "exec cat /dev/zero",
+    ]);
+    assert_eq!(result, Ok(false));
+    // Without the limit, the client would run until the peer gave up waiting for its connection, 2 s, and for the time limit after, 2 s more.
+    assert!(start.elapsed() < std::time::Duration::from_millis(1500));
+}
+
+#[test]
 fn stops_a_client_that_does_not_exit() {
     let files = directory("stopped");
     let report = path(&files, "report.jsonl");
@@ -650,10 +699,11 @@ fn stops_a_client_that_does_not_exit() {
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
     assert_eq!(result, Ok(false));
     let pings = &records(&report)[1];
+    // The limit runs once the peer has given up waiting for the client to connect.
     assert!(
         pings["verdict"]["reason"]
             .to_string()
-            .contains("the client finished without connecting"),
+            .contains("no connection within 2000 ms"),
         "{pings}"
     );
     let missing = execute(&["run", "--report", &report, "--", "/nonexistent/client"]);
@@ -681,34 +731,36 @@ fn stops_what_a_client_leaves_running() {
     let files = directory("left-running");
     let report = path(&files, "report.jsonl");
     let pid = path(&files, "pid");
-    // The client exits at once, leaving a process of its own behind, which holds its standard output open.
-    let client = format!("sleep 30 & echo $! > {pid}");
-    let start = std::time::Instant::now();
-    let (result, _) = execute(&[
-        "run",
-        "--report",
-        &report,
-        "--client-time-limit",
-        "0.2",
-        "--",
-        "bash",
-        "-c",
-        &client,
-    ]);
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    assert_eq!(result, Ok(false));
-    let pid = std::fs::read_to_string(&pid).unwrap();
-    let status = format!("/proc/{}/stat", pid.trim());
-    // Stopped, the process is gone once its new parent has waited for it.
-    let gone = (0..200).any(|_| {
-        let state = std::fs::read_to_string(&status).unwrap_or_default();
-        let stopped = state.is_empty() || state.contains(") Z ");
-        if !stopped {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        stopped
-    });
-    assert!(gone, "{pid} is still running");
+    // The client exits at once, leaving a process of its own behind: one that holds its standard output open, so that the client has not finished, and one that does not, so that it has.
+    for output in ["", ">/dev/null"] {
+        let client = format!("sleep 30 {output} & echo $! > {pid}");
+        let start = std::time::Instant::now();
+        let (result, _) = execute(&[
+            "run",
+            "--report",
+            &report,
+            "--client-time-limit",
+            "0.2",
+            "--",
+            "bash",
+            "-c",
+            &client,
+        ]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(result, Ok(false));
+        let pid = std::fs::read_to_string(&pid).unwrap();
+        let status = format!("/proc/{}/stat", pid.trim());
+        // Stopped, the process is gone once its new parent has waited for it.
+        let gone = (0..200).any(|_| {
+            let state = std::fs::read_to_string(&status).unwrap_or_default();
+            let stopped = state.is_empty() || state.contains(") Z ");
+            if !stopped {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            stopped
+        });
+        assert!(gone, "{pid} is still running, left by `{client}`");
+    }
 }
 
 #[test]
@@ -846,7 +898,7 @@ fn compares_with_upstream_by_origin() {
         ]),
         "upstream's report: observed 4.1"
     );
-    let header = r#"{"record": "run", "version": 1, "suite": "echo", "partial": false}"#;
+    let header = r#"{"record": "run", "version": 1, "suite": "echo", "target": {"role": "server", "address": "x"}, "partial": false}"#;
     let garbled = upstream("garbled.jsonl", &format!("{header}\n{{\n"));
     assert!(
         error(&["compare", "Echo suite", &garbled, &missing])
@@ -883,7 +935,7 @@ fn compares_with_upstream_by_origin() {
         error(&["compare", "Echo suite", &unknown, &missing]),
         "report line 2: expected a verdict, observed great"
     );
-    let expected = "the report's header: expected a `run` record of the suite `echo`, version 1";
+    let expected = "the report's header: expected a `run` record of the suite `echo`, version 1, against a server or a client";
     assert_eq!(
         error(&[
             "compare",
@@ -896,12 +948,16 @@ fn compares_with_upstream_by_origin() {
     for (name, header) in [
         ("headless.jsonl", r#"{"record": "case"}"#),
         (
+            "targetless.jsonl",
+            r#"{"record": "run", "version": 1, "suite": "echo"}"#,
+        ),
+        (
             "other.jsonl",
-            r#"{"record": "run", "version": 1, "suite": "Other"}"#,
+            r#"{"record": "run", "version": 1, "suite": "Other", "target": {"role": "client"}}"#,
         ),
         (
             "later.jsonl",
-            r#"{"record": "run", "version": 2, "suite": "echo"}"#,
+            r#"{"record": "run", "version": 2, "suite": "echo", "target": {"role": "server"}}"#,
         ),
     ] {
         assert!(
@@ -944,6 +1000,8 @@ fn ported_cases() -> Vec<Case<Echo>> {
         split_port(),
         split_port_after_a_line(),
         crate::export::fallback(),
+        // A client case ported from the same upstream case, as Autobahn's cases are ported for both roles: a run against a server neither runs it nor describes it.
+        crate::wire::pings().origin(Origin::upstream("Echo suite", "4.1")),
     ]
 }
 

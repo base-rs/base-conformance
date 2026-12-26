@@ -73,18 +73,15 @@ fn fails_a_step_that_needs_the_connection_before_connecting() {
 }
 
 #[test]
-fn receives_nothing_in_a_function_before_connecting() {
+#[should_panic(expected = "`receive` follows a step that connects")]
+fn refuses_to_receive_in_a_function_before_connecting() {
+    // Were nothing received, a case expecting nothing would pass without a connection.
     let case = must("receives").function("receives before connecting", |session| {
-        match session.receive(milliseconds(10)) {
-            None => Verdict::Pass,
-            Some(_) => Verdict::fail("received before connecting"),
-        }
+        let _ = session.receive(milliseconds(10));
+        Verdict::Pass
     });
     let mut server = EchoServer::correct().connecting();
-    let outcome = CaseRun::new(case, Vec::new())
-        .run(&mut server)
-        .into_outcome();
-    assert_eq!(outcome.verdict, Verdict::Pass);
+    let _ = CaseRun::new(case, Vec::new()).run(&mut server);
 }
 
 #[test]

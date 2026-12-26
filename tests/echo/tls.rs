@@ -169,6 +169,140 @@ fn resets_on_what_tls_cannot_process() {
     );
 }
 
+/// Serves one connection over TLS, writing what TLS gives it to send one byte every `interval`: the whole handshake when `handshake`, or else a line after a prompt handshake.
+fn trickle(handshake: bool, interval: std::time::Duration) -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut connection = ServerConnection::new(server_configuration()).unwrap();
+        if handshake {
+            while !connection.wants_write() {
+                connection.read_tls(&mut stream).unwrap();
+                connection.process_new_packets().unwrap();
+            }
+        } else {
+            while connection.is_handshaking() {
+                connection.complete_io(&mut stream).unwrap();
+            }
+            connection.writer().write_all(b"WELCOME\n").unwrap();
+        }
+        let mut bytes = Vec::new();
+        while connection.wants_write() {
+            connection.write_tls(&mut bytes).unwrap();
+        }
+        for byte in bytes {
+            if stream.write_all(&[byte]).is_err() {
+                return;
+            }
+            thread::sleep(interval);
+        }
+        thread::sleep(std::time::Duration::from_secs(1));
+    });
+    address
+}
+
+#[test]
+fn waits_for_a_trickled_record_no_longer_than_the_case_says() {
+    let start = std::time::Instant::now();
+    let outcome = run(
+        server("trickled").steps([
+            connect(),
+            within(
+                milliseconds(300),
+                [on(Pattern::Line("WELCOME"), end(Verdict::Pass))],
+            ),
+        ]),
+        target(trickle(false, std::time::Duration::from_millis(40)), true),
+    );
+    // The record takes over a second to arrive.
+    assert!(start.elapsed() < std::time::Duration::from_millis(900));
+    assert_eq!(
+        outcome.verdict.kind(),
+        VerdictKind::Fail,
+        "{}",
+        outcome.transcript
+    );
+}
+
+#[test]
+fn gives_up_on_a_trickled_handshake_by_the_timeout() {
+    let start = std::time::Instant::now();
+    let outcome = run(
+        server("trickled").steps([connect()]),
+        target(trickle(true, std::time::Duration::from_millis(20)), true),
+    );
+    // The handshake takes far longer than the protocol's timeout, 2 s, to arrive.
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    assert!(
+        outcome
+            .verdict
+            .reason()
+            .unwrap()
+            .to_string()
+            .ends_with("the TLS handshake: observed not complete within 2000 ms"),
+        "{}",
+        outcome.verdict.reason().unwrap()
+    );
+}
+
+/// Accepts one connection and ends it once the client's hello has arrived: closing it cleanly after reading the hello, or resetting it by closing it with the hello unread.
+fn hang_up_in_the_handshake(resets: bool) -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        thread::sleep(std::time::Duration::from_millis(100));
+        if !resets {
+            stream.set_nonblocking(true).unwrap();
+            while std::io::Read::read(&mut stream, &mut [0; 4096]).is_ok_and(|size| size > 0) {}
+        }
+    });
+    address
+}
+
+#[test]
+fn fails_a_handshake_the_implementation_hangs_up_on() {
+    for (resets, observed) in [
+        (false, "the TLS handshake: observed unexpected end of file"),
+        (true, "the TLS handshake: observed Connection reset by peer"),
+    ] {
+        let outcome = run(
+            server("hangs_up").steps([connect()]),
+            target(hang_up_in_the_handshake(resets), true),
+        );
+        let reason = outcome.verdict.reason().unwrap().to_string();
+        assert!(reason.contains(observed), "{reason}");
+    }
+}
+
+#[test]
+fn reads_a_close_notify_that_arrives_with_the_last_line() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut connection = ServerConnection::new(server_configuration()).unwrap();
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream).unwrap();
+        }
+        // The line and close_notify go out in one write, so that the peer decrypts both in one read.
+        connection.writer().write_all(b"WELCOME\n").unwrap();
+        connection.send_close_notify();
+        let mut bytes = Vec::new();
+        while connection.wants_write() {
+            connection.write_tls(&mut bytes).unwrap();
+        }
+        stream.write_all(&bytes).unwrap();
+        thread::sleep(std::time::Duration::from_secs(1));
+    });
+    let outcome = run(
+        server("notifies").steps([connect(), expect(Pattern::Line("WELCOME")), expect_closed()]),
+        target(address, true),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+}
+
 #[test]
 fn reads_while_it_writes_over_tls() {
     let outcome = run(

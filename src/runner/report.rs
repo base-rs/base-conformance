@@ -25,6 +25,7 @@ pub(super) struct CaseResult<F> {
     /// Why the verdict was not the one expected.
     pub(super) unexpected: Option<Reason>,
     pub(super) duration: Option<Duration>,
+    /// The case's transcript, kept for the JUnit report when its verdict was unexpected.
     pub(super) transcript: Option<String>,
     pub(super) transcript_path: Option<PathBuf>,
 }

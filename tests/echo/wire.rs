@@ -341,6 +341,36 @@ fn gives_up_writing_to_an_implementation_that_does_not_read() {
 }
 
 #[test]
+fn holds_a_bounded_amount_of_what_an_implementation_sends_while_writing() {
+    // The implementation sends without end and never reads: the peer stops reading once it holds its limit, and the write fails, rather than the peer reading all it is sent.
+    let outcome = run(
+        echoes_a_large_transmission(),
+        Behaviour {
+            floods: true,
+            ..Behaviour::default()
+        },
+    );
+    assert!(
+        outcome
+            .transcript
+            .to_string()
+            .contains("writing: expected the implementation to read within 2000 ms"),
+        "{}",
+        reason(&outcome)
+    );
+    let received: usize = outcome
+        .transcript
+        .entries()
+        .iter()
+        .map(|entry| match &entry.record {
+            Record::Received(bytes) => bytes.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(received < 65 * 1024 * 1024, "{received}");
+}
+
+#[test]
 fn gives_up_writing_to_an_implementation_that_has_closed_its_side_and_does_not_read() {
     let outcome = run(
         echoes_a_large_transmission(),

@@ -31,6 +31,7 @@ pub(super) struct Configuration {
     pub(super) transcripts: Option<PathBuf>,
     /// The cases named by `--case`; when there are any, only they run, and the report is partial.
     pub(super) cases: Vec<String>,
+    /// How long a client under test may run once the peer has finished its case, by `--client-time-limit`; the protocol's timeout by default.
     pub(super) client_time_limit: Option<Duration>,
     pub(super) tls: bool,
     #[cfg(feature = "tls")]

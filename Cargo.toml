@@ -22,9 +22,9 @@ notes-exclude = ["design"]
 reviewers = ["base-rs/maintainers"]
 
 [features]
-# The test peer's wire driver: blocking `std::net` sockets on the peer's own thread.
+# The test peer's wire driver: `std::net` sockets on the peer's own thread, which read with timeouts and write without blocking, reading what the implementation sends whenever the socket takes no more.
 network = []
-# TLS for the wire driver, through rustls's blocking stream. The caller supplies the rustls configuration, and with it the cryptographic provider.
+# TLS for the wire driver, driving rustls's connection directly. The caller supplies the rustls configuration, and with it the cryptographic provider.
 tls = ["network", "dep:rustls"]
 # The language-independent export of a suite's cases, through serde.
 export = ["dep:serde"]
