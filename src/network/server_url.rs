@@ -31,7 +31,7 @@ fn path(character: char) -> bool {
     plain(character) || ":@/?".contains(character)
 }
 
-/// `text` in backticks, as a reason shows what was given, with every character that Rust's `char::escape_debug` escapes so escaped, among them control, invisible, bidirectional and combining characters, so that none can break or reorder the reason, but for the quotes and backslash, which are written as typed.
+/// `text` in backticks, as a reason shows what was given, escaping each character as `char::escape_debug` does, but for the quotes and backslash, so that no control, invisible, bidirectional or combining character can break or reorder the reason.
 fn quoted(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('`');
@@ -427,7 +427,7 @@ mod tests {
                 format!("a port from 1 to 65535, observed `{port}`")
             );
         }
-        // What is refused is written as typed, but for control, invisible and bidirectional characters.
+        // What is refused is written as typed, but for what Rust escapes, other than the quotes and backslash.
         for (given, observed) in [
             (" ", " "),
             ("\"", "\""),
