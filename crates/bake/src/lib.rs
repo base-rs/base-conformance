@@ -20,7 +20,7 @@ pub use update::Update;
 
 use bake::{Context, Result};
 
-/// Vendor the corpus NAME at REVISION, as its suite declares it in `[package.metadata.conformance.corpus.NAME]`: fetch it into the target directory, replace the vendored files, their licence file and record, and write the case list.
+/// Vendor the corpus NAME at REVISION, as its suite declares it in `[package.metadata.conformance.corpus.NAME]`: fetch it into `target/` in the workspace root, replace the vendored files, their licence file and record, and write the case list.
 #[bake::task(name = "corpus:update")]
 pub fn corpus_update(
     context: &mut Context,

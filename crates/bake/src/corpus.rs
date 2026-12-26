@@ -33,7 +33,8 @@ pub struct Corpus {
     name: String,
     package: String,
     package_directory: PathBuf,
-    target_directory: PathBuf,
+    /// Where the corpus is fetched: `target/conformance/corpus/NAME` in the workspace root, whatever Cargo's target directory, so that workspaces sharing one, such as worktrees, do not share a checkout.
+    checkout: PathBuf,
     declaration: Declaration,
     /// The list's module path in the suite's library, such as `hpack_test_case`.
     module: String,
@@ -157,30 +158,31 @@ impl Corpus {
                 .parent()
                 .expect("a manifest is in a directory")
                 .to_owned(),
-            target_directory: metadata.target_directory.clone(),
+            checkout: metadata
+                .workspace_root
+                .join("target")
+                .join("conformance")
+                .join("corpus")
+                .join(name),
             declaration: (*declaration).clone(),
             module,
         })
     }
 
-    /// Fetches the corpus at `revision`, a commit, tag or branch, into the workspace's target directory; replaces its vendored directory with the files its declaration takes, its licence file and a record; and writes its case list.
+    /// Fetches the corpus at `revision`, a commit, tag or branch, into `target/` in the workspace root; replaces its vendored directory with the files its declaration takes, its licence file and a record; and writes its case list.
     ///
     /// # Errors
     ///
     /// When the corpus cannot be fetched at `revision`; when the declaration takes no file, names a licence file the repository does not have, takes a file at the record's path, or takes two files with the same case identifier; or when the files cannot be written.
     pub fn update(&self, revision: &str) -> Result<Update> {
-        let checkout = self
-            .target_directory
-            .join("conformance")
-            .join("corpus")
-            .join(&self.name);
-        let commit = remove(&checkout)
-            .and_then(|()| fs::create_dir_all(&checkout))
+        let checkout = self.checkout.as_path();
+        let commit = remove(checkout)
+            .and_then(|()| fs::create_dir_all(checkout))
             .map_err(failed(format!("preparing {}", checkout.display())))
-            .and_then(|()| git(&checkout, &["init", "--quiet"]))
+            .and_then(|()| git(checkout, &["init", "--quiet"]))
             .and_then(|_| {
                 git(
-                    &checkout,
+                    checkout,
                     &[
                         "fetch",
                         "--quiet",
@@ -193,7 +195,7 @@ impl Corpus {
             })
             .and_then(|_| {
                 git(
-                    &checkout,
+                    checkout,
                     &[
                         "-c",
                         "advice.detachedHead=false",
@@ -203,9 +205,9 @@ impl Corpus {
                     ],
                 )
             })
-            .and_then(|_| git(&checkout, &["rev-parse", "HEAD"]))?;
+            .and_then(|_| git(checkout, &["rev-parse", "HEAD"]))?;
         let mut paths = Vec::new();
-        walk(&checkout, "", &mut paths);
+        walk(checkout, "", &mut paths);
         paths.sort();
         let files: Vec<File> = paths
             .iter()
