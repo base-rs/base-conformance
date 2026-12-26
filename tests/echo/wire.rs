@@ -540,6 +540,31 @@ fn writes_each_piece_of_a_split_transmission() {
 }
 
 #[test]
+fn writes_a_transmission_in_pieces_of_a_size() {
+    let outcome = run(
+        server("chopped").steps([
+            open(Hello::default()),
+            transmit(
+                Transmission::new()
+                    .frame(Frame::Line("hel"))
+                    .bytes("lo\n")
+                    .split_every(3),
+            ),
+            expect(Pattern::Lines(vec!["hel", "lo"])),
+        ]),
+        Behaviour::default(),
+    );
+    assert_eq!(outcome.verdict, Verdict::Pass);
+    let transcript = outcome.transcript.to_string();
+    assert!(transcript.contains("sent 3 bytes: \"hel\""), "{transcript}");
+    assert!(
+        transcript.contains("sent 3 bytes: \"\\nlo\""),
+        "{transcript}"
+    );
+    assert!(transcript.contains("sent 1 bytes: \"\\n\""), "{transcript}");
+}
+
+#[test]
 fn a_server_case_has_no_client_report() {
     let outcome = run(
         server("unreported").steps([expect_report(Pattern::Reported("pong"))]),

@@ -19,7 +19,7 @@ use serde::{Serialize, Serializer};
 use std::fmt;
 
 /// The version of the export's schema, which changes whenever the form of an export does.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 
 /// The export's [JSON Schema](https://json-schema.org/draft/2020-12/schema), describing every part of the form but the suite's own frames, handshakes and patterns.
 pub const SCHEMA: &str = include_str!("../schema/export.json");

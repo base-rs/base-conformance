@@ -306,7 +306,8 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
                 Payload::Bytes(raw) => bytes.extend_from_slice(raw),
             }
         }
-        let pieces = pieces(bytes.len(), &transmission.split).map_err(SendError::Encoding)?;
+        let offsets = transmission.split.offsets(bytes.len());
+        let pieces = pieces(bytes.len(), &offsets).map_err(SendError::Encoding)?;
         for (start, end) in pieces {
             self.write(&bytes[start..end], transcript)
                 .map_err(SendError::Transport)?;
