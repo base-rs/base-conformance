@@ -42,6 +42,9 @@ pub enum Frame {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Observation {
     Line(String),
+    /// Bytes at the end of the stream without a newline, which only the wire driver observes.
+    #[cfg_attr(not(feature = "network"), allow(dead_code))]
+    Unterminated(Vec<u8>),
 }
 
 #[derive(Debug)]
@@ -83,6 +86,12 @@ impl fmt::Display for Pattern {
 fn observed_line(event: &Event<Echo>) -> Result<&str, Reason> {
     match event {
         Event::Observed(Observation::Line(line)) => Ok(line),
+        Event::Observed(Observation::Unterminated(bytes)) => Err(Reason::new("line")
+            .with_expected("a line")
+            .with_observed(format!(
+                "{:?} without a newline",
+                String::from_utf8_lossy(bytes)
+            ))),
         Event::Closed(closure) => Err(Reason::new("line")
             .with_expected("a line")
             .with_observed(closure)),
@@ -230,4 +239,46 @@ pub fn decode(input: &[u8]) -> Option<(Observation, usize)> {
         Observation::Line(String::from_utf8_lossy(&input[..end]).into_owned()),
         end + 1,
     ))
+}
+
+/// The reference model at the wire, for the wire driver.
+#[cfg(feature = "network")]
+pub struct EchoCodec;
+
+#[cfg(feature = "network")]
+impl base_conformance::network::Codec<Echo> for EchoCodec {
+    fn encode(
+        &mut self,
+        frame: &Frame,
+        captures: &Captures,
+        output: &mut Vec<u8>,
+    ) -> Result<(), Reason> {
+        encode(frame, captures, output)
+    }
+
+    fn decode(&mut self, input: &[u8]) -> Option<(Observation, usize)> {
+        decode(input)
+    }
+
+    fn finish(&mut self, input: &[u8]) -> Observation {
+        Observation::Unterminated(input.to_vec())
+    }
+}
+
+#[cfg(feature = "network")]
+impl base_conformance::network::WireProtocol for Echo {
+    type Codec = EchoCodec;
+
+    fn codec(_role: Role) -> EchoCodec {
+        EchoCodec
+    }
+
+    fn client_url(
+        address: std::net::SocketAddr,
+        tls: bool,
+        case: &base_conformance::Case<Self>,
+    ) -> String {
+        let scheme = if tls { "echos" } else { "echo" };
+        format!("{scheme}://{address}/{}", case.identifier())
+    }
 }

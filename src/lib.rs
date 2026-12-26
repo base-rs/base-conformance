@@ -19,6 +19,8 @@ mod case;
 mod declaration;
 mod exchange;
 mod macros;
+#[cfg(feature = "network")]
+pub mod network;
 mod protocol;
 mod reason;
 mod run;

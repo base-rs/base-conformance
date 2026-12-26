@@ -13,3 +13,9 @@ mod in_process;
 mod interpreter;
 mod protocol;
 mod suite;
+#[cfg(feature = "network")]
+mod tcp;
+#[cfg(feature = "tls")]
+mod tls;
+#[cfg(feature = "network")]
+mod wire;

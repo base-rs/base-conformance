@@ -24,8 +24,15 @@ reviewers = ["base-rs/maintainers"]
 [features]
 # The test peer's wire driver: blocking `std::net` sockets on the peer's own thread.
 network = []
+# TLS for the wire driver, through rustls's blocking stream. The caller supplies the rustls configuration, and with it the cryptographic provider.
+tls = ["network", "dep:rustls"]
 
 [dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std"], optional = true }
+
+[dev-dependencies]
+rcgen = "0.14.7"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
 
 [lints.rust]
 unsafe_code = "forbid"
