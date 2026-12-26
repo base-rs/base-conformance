@@ -839,7 +839,7 @@ fn lists_and_exports_the_cases() {
         "{listing}"
     );
     assert!(
-        listing.ends_with("\n4 cases, 1 of them functions over the session\n"),
+        listing.ends_with("\n4 cases, 1 of them a function over the session\n"),
         "{listing}"
     );
     let (result, export) = execute_with(&lister, &["export"]);
@@ -1068,7 +1068,7 @@ fn compares_every_case_ported_from_an_upstream_case() {
         compare("passing.txt", "4.1 pass\n9.1 unimplemented\n"),
         (
             Ok(false),
-            "1 disagreements with Echo suite\n4.1: fail here, pass upstream\n".to_owned()
+            "1 disagreement with Echo suite\n4.1: fail here, pass upstream\n".to_owned()
         )
     );
     assert_eq!(
@@ -1096,7 +1096,7 @@ fn compares_every_case_ported_from_an_upstream_case() {
         (
             Ok(false),
             format!(
-                "1 disagreements with Echo suite\n4.1: fail here, pass upstream; accepts {three} here, other upstream\n"
+                "1 disagreement with Echo suite\n4.1: fail here, pass upstream; accepts {three} here, other upstream\n"
             )
         )
     );

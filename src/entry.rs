@@ -1,6 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+use crate::counted::counted;
 use crate::{Event, Protocol, Record};
 use std::fmt;
 use std::time::Duration;
@@ -33,14 +34,14 @@ impl<P: Protocol> fmt::Display for Entry<P> {
             Record::Step { label, number } => write!(formatter, "{at:>12}  {label} {number}"),
             Record::Sent(bytes) => write!(
                 formatter,
-                "{at:>12}  sent {} bytes: {}",
-                bytes.len(),
+                "{at:>12}  sent {}: {}",
+                counted(bytes.len(), "byte", "bytes"),
                 EscapedBytes(bytes)
             ),
             Record::Received(bytes) => write!(
                 formatter,
-                "{at:>12}  received {} bytes: {}",
-                bytes.len(),
+                "{at:>12}  received {}: {}",
+                counted(bytes.len(), "byte", "bytes"),
                 EscapedBytes(bytes)
             ),
             Record::Observed(event) => {

@@ -3,6 +3,7 @@
 
 //! The runner's `list` command: each case with its reference, steps and accepted alternatives, without running it.
 
+use crate::counted::counted;
 use crate::{Body, Case, Feature, FeatureCondition, Otherwise, Protocol, Step};
 
 fn otherwise<P: Protocol>(step: &Step<P>) -> String {
@@ -54,8 +55,9 @@ pub(super) fn list<P: Protocol>(cases: &[Case<P>]) -> String {
         listing.push('\n');
     }
     listing.push_str(&format!(
-        "{} cases, {fallback_count} of them functions over the session\n",
-        cases.len()
+        "{}, {} over the session\n",
+        counted(cases.len(), "case", "cases"),
+        counted(fallback_count, "of them a function", "of them functions")
     ));
     listing
 }

@@ -23,6 +23,7 @@ mod case_run;
 mod closure;
 mod completed;
 mod corpus_file;
+mod counted;
 mod deadline;
 mod declaration;
 mod encoder;
