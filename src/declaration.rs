@@ -2,8 +2,8 @@
 // Copyright, 2026, by Samuel Williams.
 
 use crate::{
-    Applicability, CaseBuilder, ExpectedVerdict, Feature, FeatureCondition, Metadata, Protocol,
-    Reason, Verdict, VerdictKind,
+    Applicability, Case, ExpectedVerdict, Feature, FeatureCondition, Metadata, Protocol, Reason,
+    Verdict, VerdictKind,
 };
 
 /// What an implementation declares to a suite: the optional features it supports, and the verdicts other than a pass it expects, each with its reason.
@@ -98,35 +98,12 @@ impl<F: Feature> Declaration<F> {
         })
     }
 
-    /// Checks the listed verdicts against a suite's cases: each entry needs a reason, names one case of the suite, once, and that case must apply to the implementation. `cases` are every case's identifier with the function that builds it, so that only listed cases are built.
+    /// Checks the listed verdicts against a suite's `cases`: each entry needs a reason, names one case of the suite, once, and that case must apply to the implementation. No two cases may share an identifier.
     ///
     /// # Errors
     ///
     /// Every problem found, nested.
-    pub fn check<P: Protocol<Feature = F>>(
-        &self,
-        cases: &[(&str, CaseBuilder<P>)],
-    ) -> Result<(), Reason> {
-        let names: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
-        self.check_names(&names, |index| cases[index].1().metadata().clone())
-    }
-
-    /// Checks the listed verdicts against a suite's built cases, as [`check`](Self::check) does.
-    #[cfg(feature = "runner")]
-    pub(crate) fn check_cases<P: Protocol<Feature = F>>(
-        &self,
-        cases: &[crate::Case<P>],
-    ) -> Result<(), Reason> {
-        let names: Vec<&str> = cases.iter().map(crate::Case::identifier).collect();
-        self.check_names(&names, |index| cases[index].metadata().clone())
-    }
-
-    /// Checks the listed verdicts against the cases named `names`, whose metadata `metadata` gives by index, so that only listed cases are built.
-    fn check_names(
-        &self,
-        names: &[&str],
-        metadata: impl Fn(usize) -> Metadata<F>,
-    ) -> Result<(), Reason> {
+    pub fn check<P: Protocol<Feature = F>>(&self, cases: &[Case<P>]) -> Result<(), Reason> {
         let mut problems = Reason::new("the implementation's expectations do not match the suite");
         for (index, entry) in self.expected.iter().enumerate() {
             let case = &entry.case;
@@ -139,9 +116,9 @@ impl<F: Feature> Declaration<F> {
             {
                 problems.push(Reason::new(format!("`{case}` is listed more than once")));
             }
-            match names.iter().position(|name| name == case) {
+            match cases.iter().find(|named| named.identifier() == case) {
                 None => problems.push(Reason::new(format!("`{case}` names no case of the suite"))),
-                Some(index) => match self.applicability(&metadata(index)) {
+                Some(named) => match self.applicability(named.metadata()) {
                     Applicability::Applicable => {}
                     Applicability::Unimplemented(reason) | Applicability::NotApplicable(reason) => {
                         problems.push(
@@ -154,8 +131,12 @@ impl<F: Feature> Declaration<F> {
                 },
             }
         }
-        for (index, name) in names.iter().enumerate() {
-            if names[..index].contains(name) {
+        for (index, named) in cases.iter().enumerate() {
+            let name = named.identifier();
+            if cases[..index]
+                .iter()
+                .any(|earlier| earlier.identifier() == name)
+            {
                 problems.push(Reason::new(format!(
                     "the suite names more than one case `{name}`"
                 )));

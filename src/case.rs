@@ -155,6 +155,3 @@ impl<P: Protocol> fmt::Debug for Case<P> {
             .finish()
     }
 }
-
-/// A function building one case, as a suite's case list names it.
-pub type CaseBuilder<P> = fn() -> Case<P>;

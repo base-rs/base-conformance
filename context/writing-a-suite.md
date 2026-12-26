@@ -155,7 +155,7 @@ let cases: Vec<Case<Lines>> = base_conformance::expand_cases! { (list) protocol:
 assert_eq!(cases.len(), 1);
 ```
 
-An implementation invokes the test macro in its own tests, with its runner function, the features it declares, and the verdicts other than a pass it expects, each with its reason. Each case becomes a `#[test]` named after it, in a module per section, and a generated `listed_verdicts` test checks the expectations against the suite:
+An implementation invokes the test macro in its own tests, with its runner function, the features it declares, and the verdicts other than a pass it expects, each with its reason. Each case becomes a `#[test]` named after it, in a module per section, and a generated `listed_verdicts` test builds every case, so that each builds even when its test is skipped or filtered out, and checks the expectations against them:
 
 ```text
 mod conformance {

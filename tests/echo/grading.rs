@@ -193,10 +193,10 @@ fn fails_a_case_that_cannot_be_prepared() {
 
 #[test]
 fn checks_listed_verdicts_against_the_suite() {
-    let cases: &[(&str, CaseBuilder<Echo>)] = &[
-        ("echoes_a_line", cases::echoes_a_line),
-        ("upper_case", cases::upper_case),
-        ("declines_upper", cases::declines_upper),
+    let cases = &[
+        cases::echoes_a_line(),
+        cases::upper_case(),
+        cases::declines_upper(),
     ];
     let declaration = declaration(
         &[Feature::Upper],
@@ -215,10 +215,7 @@ fn checks_listed_verdicts_against_the_suite() {
         "the implementation's expectations do not match the suite\n  `echoes_a_line` is listed without a reason\n  `echoes_a_line` is listed more than once\n  `missing` names no case of the suite\n  `declines_upper` names a case that does not apply to the implementation\n    checks that upper is declined, and the implementation declares it"
     );
     let duplicated = Declaration::<Feature>::new([], []);
-    let twice: &[(&str, CaseBuilder<Echo>)] = &[
-        ("echoes_a_line", cases::echoes_a_line),
-        ("echoes_a_line", cases::echoes_a_line),
-    ];
+    let twice = &[cases::echoes_a_line(), cases::echoes_a_line()];
     assert_eq!(
         duplicated.check(twice).unwrap_err().to_string(),
         "the implementation's expectations do not match the suite\n  the suite names more than one case `echoes_a_line`"

@@ -32,7 +32,7 @@
 ///
 /// The suite re-exports this crate as `__base_conformance`, hidden, so that its macros reach this one through `$crate` from the implementation's crate. Each case is `name => expression`, where the expression builds the case named `name`, through `$crate` paths; cases are grouped in non-empty sections, which become modules.
 ///
-/// In `tests` mode, the expansion imports the runner function, generates one `#[test]` per case in a module per section, and a `listed_verdicts` test that checks the expectations against the suite. Each test builds its case, checks that the case's identifier is the test's name, skips it with a printed note when it does not apply to the declared features, hands it to the runner function as the type that function takes, and grades the outcome, failing with the case's nested reason and transcript. Expectations are `name: non_strict("reason")` or `name: failing("reason")`; `unimplemented` is refused, since an implementation says it does not support a feature by not declaring it.
+/// In `tests` mode, the expansion imports the runner function, generates one `#[test]` per case in a module per section, and a `listed_verdicts` test that builds every case and checks the expectations against them, so that every case builds even when no test of it runs, and the suite's own coverage counts every case's builder. Each test builds its case, checks that the case's identifier is the test's name, skips it with a printed note when it does not apply to the declared features, hands it to the runner function as the type that function takes, and grades the outcome, failing with the case's nested reason and transcript. Expectations are `name: non_strict("reason")` or `name: failing("reason")`; `unimplemented` is refused, since an implementation says it does not support a feature by not declaring it.
 ///
 /// In `list` mode, the expansion is a `Vec` of every case, for listings, export and the runner.
 ///
@@ -68,8 +68,8 @@ macro_rules! expand_cases {
 
 		#[test]
 		fn listed_verdicts() {
-			let cases: &[(&str, $crate::CaseBuilder<$protocol>)] = &[$($((stringify!($case), || $value)),+),*];
-			$crate::__private::check(&__conformance_declaration(), cases);
+			let cases: ::std::vec::Vec<$crate::Case<$protocol>> = ::std::vec![$($($value),+),*];
+			$crate::__private::check(&__conformance_declaration(), &cases);
 		}
 
 		$(
