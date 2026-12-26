@@ -61,7 +61,7 @@ pub(crate) struct Conformance {
     pub(crate) corpus: BTreeMap<String, Declaration>,
 }
 
-/// A vendored corpus, as a suite declares it in `[package.metadata.conformance.corpus.NAME]`.
+/// A vendored corpus, as a suite declares it in `[package.metadata.conformance.corpus.NAME]`; its files are vendored in `fixtures/NAME` in the suite's package. An unknown key, such as a `directory`, is refused rather than ignored.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Declaration {
@@ -73,8 +73,6 @@ pub(crate) struct Declaration {
     pub(crate) license_file: String,
     /// The files to take, as patterns of paths in the upstream repository.
     pub(crate) include: Vec<String>,
-    /// Where the files are vendored, relative to the suite's manifest.
-    pub(crate) directory: String,
     /// The generated case list, a module of the suite's library, such as `src/hpack_test_case.rs`.
     pub(crate) list: String,
     /// The suite's function from a `CorpusFile` to its case, by its path in the suite's crate, such as `stories::story`.
@@ -84,9 +82,9 @@ pub(crate) struct Declaration {
 }
 
 impl Metadata {
-    /// Reads the metadata of the workspace at `manifest`: with `resolve`, the graph resolved with all features, and otherwise the workspace's packages alone.
+    /// Reads the metadata of the workspace at `manifest`, with the Cargo that runs the tasks, as `CARGO` names it, or otherwise the one on the path: with `resolve`, the graph resolved with all features, and otherwise the workspace's packages alone.
     pub(crate) fn read(manifest: &Path, resolve: bool) -> Result<Self> {
-        let mut command = Command::new("cargo");
+        let mut command = Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()));
         command
             .args([
                 "metadata",

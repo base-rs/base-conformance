@@ -32,6 +32,8 @@ impl Independence {
     /// - no suite reaches a package it names in `forbidden`, through its normal, build or development dependencies, or through the normal and build dependencies of the packages they reach;
     /// - no package other than a suite depends on a suite except as a development dependency, as an implementation depends on its suite.
     ///
+    /// Every member's features are enabled and unified across the workspace, so a path may pass through an optional dependency that some member's feature enables, which `cargo tree -p SUITE --all-features` does not show. The check errs towards failing: such a path is how the suite reaches the package in a build of the workspace with that feature.
+    ///
     /// # Errors
     ///
     /// With every dependency that breaks a rule and the path by which the suite reaches it; and when no package declares `[package.metadata.conformance]`, when one declares it malformed, or when `cargo metadata` fails.

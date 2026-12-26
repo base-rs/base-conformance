@@ -1,9 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! A suite built on a generated case list, and an implementation running it: each vendored file is a named test of the implementation, with the file's contents compiled into the suite, and the suite's own self-test checks the list against its directory.
+//! A suite built on two generated case lists, chained, and an implementation running it: each vendored file is a named test of the implementation, with the file's contents compiled into the suite, and the suite's own self-tests check each list against its directory. The second corpus, `type`, has a keyword for a name and files named awkwardly for Rust: a digit, `_`, keywords, and a quote and a backslash.
 
-use crate::fixture::{Upstream, call, declaration, package};
+use crate::fixture::{Upstream, call, corpus, declaration, package};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -12,6 +12,7 @@ const SUITE: &str = r#"
 pub use base_conformance as __base_conformance;
 use base_conformance::*;
 
+pub mod awkward;
 pub mod stories;
 
 #[derive(Debug)]
@@ -60,7 +61,7 @@ pub fn story(file: CorpusFile) -> Case<Lines> {
 #[macro_export]
 macro_rules! __cases {
 	($($mode:tt)*) => {
-		$crate::__stories_corpus! { ($crate::__base_conformance::expand_cases) ($($mode)*) protocol: $crate::Lines; }
+		$crate::__stories_corpus! { ($crate::__type__corpus) ($crate::__base_conformance::expand_cases) ($($mode)*) protocol: $crate::Lines; }
 	};
 }
 
@@ -114,8 +115,9 @@ fn lists_the_corpus() {
 	let cases: Vec<Case<Lines>> = suite::__cases!(list);
 	let identifiers: Vec<&str> = cases.iter().map(|case| case.identifier()).collect();
 	assert_eq!(identifiers, suite::cases().iter().map(|case| case.identifier()).collect::<Vec<_>>());
-	assert_eq!(identifiers, ["a_story_00", "a_story_01", "b_story_00"]);
+	assert_eq!(identifiers, ["a_story_00", "a_story_01", "b_story_00", "_0", "__", "fn_", "q__", "self_"]);
 	assert_eq!(suite::stories::FILES[1].contents, "story a1\n");
+	assert_eq!((suite::awkward::FILES[3].path, suite::awkward::FILES[3].contents), ("q\"\\.txt", "story q\n"));
 	assert_eq!(cases[1].metadata().origin, Origin::upstream("stories", "a/story_01.txt"));
 }
 "#;
@@ -153,9 +155,20 @@ fn runs_each_vendored_file_as_a_named_test() {
         root.path(),
         "suite",
         &format!(
-            "[dependencies]\nbase-conformance = {{ path = {:?} }}\n{}",
+            "[dependencies]\nbase-conformance = {{ path = {:?} }}\n{}{}",
             base_conformance.display().to_string(),
-            declaration(&upstream, &[])
+            declaration(&upstream, &[]),
+            corpus(
+                "type",
+                &upstream,
+                &[
+                    (
+                        "include",
+                        r#"["0.txt", "_.txt", "fn.txt", 'q"\.txt', "self.txt"]"#
+                    ),
+                    ("list", "\"src/awkward.rs\"")
+                ]
+            )
         ),
         SUITE,
     );
@@ -174,12 +187,28 @@ fn runs_each_vendored_file_as_a_named_test() {
         IMPLEMENTATION,
     )
     .unwrap();
-    call(
-        root.path(),
-        "corpus:update",
-        &["stories", "--revision", &upstream.first],
-    )
-    .unwrap();
+    for name in ["stories", "type"] {
+        call(
+            root.path(),
+            "conformance:corpus:update",
+            &[name, "--revision", &upstream.first],
+        )
+        .unwrap();
+    }
+
+    // The lists are as rustfmt formats them, so that the suite's `cargo fmt --check` passes.
+    let output = Command::new("rustfmt")
+        .args(["--edition", "2024", "--check"])
+        .arg(root.path().join("suite/src/stories.rs"))
+        .arg(root.path().join("suite/src/awkward.rs"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let output = cargo_test(root.path(), &["--workspace"]);
     assert!(
@@ -193,6 +222,12 @@ fn runs_each_vendored_file_as_a_named_test() {
     for test in [
         "conformance::stories::a_story_00: test",
         "conformance::stories::b_story_00: test",
+        "conformance::type_::_0: test",
+        "conformance::type_::__: test",
+        "conformance::type_::fn_: test",
+        "conformance::type_::q__: test",
+        "conformance::type_::self_: test",
+        "awkward::tests::lists_every_vendored_file: test",
         "conformance::listed_verdicts: test",
         "lists_the_corpus: test",
         "stories::tests::lists_every_vendored_file: test",
@@ -209,5 +244,5 @@ fn runs_each_vendored_file_as_a_named_test() {
     let output = cargo_test(root.path(), &["--package", "suite"]);
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains(&format!("the files vendored in `fixtures/stories` are not those listed; run `cargo bake corpus:update stories --revision {}`", upstream.first)), "{stdout}");
+    assert!(stdout.contains(&format!("the files vendored in `fixtures/stories` are not those listed; run `cargo bake conformance:corpus:update stories --revision {}`", upstream.first)), "{stdout}");
 }

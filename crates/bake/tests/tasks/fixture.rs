@@ -41,7 +41,8 @@ pub fn package(root: &Path, name: &str, manifest: &str, library: &str) {
     std::fs::write(root.join(name).join("src/lib.rs"), library).unwrap();
 }
 
-fn git(directory: &Path, arguments: &[&str]) -> String {
+/// Runs Git in `directory`, as the upstream's author, whatever the user's configuration converts.
+pub fn git(directory: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(directory)
@@ -54,6 +55,10 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
             "commit.gpgsign=false",
             "-c",
             "tag.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.safecrlf=false",
         ])
         .args(arguments)
         .output()
@@ -66,7 +71,7 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-/// An upstream repository with two commits, each a set of files, the second tagged `v2`.
+/// An upstream repository with two commits, each a set of files, the second tagged `v2`. Its `.gitattributes` asks for every file to be checked out with CRLF line endings, which its files, with LF, must be vendored without. Beside the stories, it has files named awkwardly for Rust, a symbolic link, a file that is not UTF-8, and on Linux, one not named in UTF-8.
 pub struct Upstream {
     pub path: PathBuf,
     pub first: String,
@@ -88,8 +93,27 @@ impl Upstream {
             git(&path, &["commit", "--quiet", "--message", message]);
             git(&path, &["rev-parse", "HEAD"])
         };
+        std::fs::create_dir_all(path.join("links")).unwrap();
+        std::os::unix::fs::symlink("../a/story_00.txt", path.join("links/link.txt")).unwrap();
+        std::fs::create_dir_all(path.join("binary")).unwrap();
+        std::fs::write(path.join("binary/story.txt"), b"story \xff\n").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            std::fs::create_dir_all(path.join("bytes")).unwrap();
+            let name = std::ffi::OsStr::from_bytes(b"\xff.txt");
+            std::fs::write(path.join("bytes").join(name), "story\n").unwrap();
+        }
         let first = commit(
             &[
+                (".gitattributes", "* text eol=crlf\n"),
+                ("0.txt", "story 0\n"),
+                ("_.txt", "story _\n"),
+                ("fn.txt", "story fn\n"),
+                ("q\"\\.txt", "story q\n"),
+                ("self.txt", "story self\n"),
+                ("type.txt", "story type\n"),
+                ("type_.txt", "story type_\n"),
                 ("LICENSE", "The licence.\n"),
                 ("README.md", "# Stories\n"),
                 ("a/story_00.txt", "story a0\n"),
@@ -111,8 +135,16 @@ impl Upstream {
     }
 }
 
-/// The corpus `stories` from `upstream`, as a declaration with the given changes: a key and its value, replacing the default's or adding to it.
+/// The corpus `stories` from `upstream`, as a suite's declaration with the given changes: a key and its value, replacing the default's or adding to it, or removing it when empty.
 pub fn declaration(upstream: &Upstream, changes: &[(&str, &str)]) -> String {
+    format!(
+        "\n[package.metadata.conformance]\nforbidden = []\n{}",
+        corpus("stories", upstream, changes)
+    )
+}
+
+/// The corpus `name` from `upstream`, as its table in a suite's declaration, with the given changes, as [`declaration`] takes them.
+pub fn corpus(name: &str, upstream: &Upstream, changes: &[(&str, &str)]) -> String {
     let mut entries = vec![
         (
             "repository",
@@ -121,7 +153,6 @@ pub fn declaration(upstream: &Upstream, changes: &[(&str, &str)]) -> String {
         ("license", "\"MIT\"".to_owned()),
         ("license-file", "\"LICENSE\"".to_owned()),
         ("include", "[\"*/story_*.txt\"]".to_owned()),
-        ("directory", "\"fixtures/stories\"".to_owned()),
         ("list", "\"src/stories.rs\"".to_owned()),
         ("case", "\"story\"".to_owned()),
     ];
@@ -137,7 +168,7 @@ pub fn declaration(upstream: &Upstream, changes: &[(&str, &str)]) -> String {
         .map(|(key, value)| format!("{key} = {value}\n"))
         .collect();
     format!(
-        "\n[package.metadata.conformance]\nforbidden = []\n\n[package.metadata.conformance.corpus.stories]\n{}",
+        "\n[package.metadata.conformance.corpus.{name}]\n{}",
         entries.concat()
     )
 }

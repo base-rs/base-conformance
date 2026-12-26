@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-/// One file of a vendored corpus, as the case list that `bake-conformance`'s `corpus:update` generates gives it to the suite's function that makes it a case.
+/// One file of a vendored corpus, as the case list that `bake-conformance`'s `conformance:corpus:update` generates gives it to the suite's function that makes it a case.
 ///
 /// The generated list compiles each file into the suite with `include_str!`, so an implementation's tests never read a path in another crate. Its entry for the file is `identifier => $crate::case_function($crate::list_module::FILES[index])`, where the case function is the one the suite names in its corpus declaration:
 ///

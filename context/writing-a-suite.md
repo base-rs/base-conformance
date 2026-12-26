@@ -165,7 +165,7 @@ mod conformance {
 }
 ```
 
-A case for an undeclared feature is reported unimplemented and not run; a case listed as expected but now passing fails, so the list stays true; `unimplemented` cannot be listed.
+A case for an undeclared feature is reported unimplemented and not run; a case listed as expected but now passing fails, so the list stays true; `unimplemented` cannot be listed. No case is `#[ignore]`d, so a case that is unimplemented or does not apply passes its test and prints why on standard output, which `cargo test` shows only with `--nocapture`; the runner's report records its verdict.
 
 ## Grading
 
@@ -206,4 +206,4 @@ fn main() -> std::process::ExitCode {
 
 ## Vendored corpora
 
-A corpus that is data by nature, such as hpack-test-case, is vendored in the suite's `fixtures/` directory and updated by `cargo bake corpus:update NAME --revision REVISION`, as the suite declares it in `[package.metadata.conformance.corpus.NAME]`; see the `bake-conformance` readme. The task writes the committed case list: a module with each file compiled in as a `CorpusFile`, and a hidden macro that appends a case per file, made by the suite's function, to the suite's case list.
+A corpus that is data by nature, such as hpack-test-case, is vendored in the suite's `fixtures/NAME` directory and updated by `cargo bake conformance:corpus:update NAME --revision REVISION`, as the suite declares it in `[package.metadata.conformance.corpus.NAME]`; see the `bake-conformance` readme. The task writes the committed case list: a module with each file compiled in as a `CorpusFile`, and a hidden macro that appends a case per file, made by the suite's function, to the suite's case list. That macro expands in the implementation's crate and names the list and the function through `$crate`, so the list must be a public module, `pub mod hpack_test_case;`, and the function `case` names must be public too.

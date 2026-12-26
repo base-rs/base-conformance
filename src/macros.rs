@@ -36,7 +36,7 @@
 ///
 /// In `list` mode, the expansion is a `Vec` of every case, for listings, export and the runner.
 ///
-/// A corpus's case list is generated with its vendored files by `bake-conformance`'s `corpus:update`, as a hidden macro, such as `__hpack_test_case_corpus`, that appends the corpus's section to the arguments it is given and invokes the macro named first. The suite's case-list macro passes its arguments through it, before or after its own sections:
+/// A corpus's case list is generated with its vendored files by `bake-conformance`'s `conformance:corpus:update`, as a hidden macro, such as `__hpack_test_case_corpus`, that appends the corpus's section to the arguments it is given and invokes the macro named first. The suite's case-list macro passes its arguments through it, before or after its own sections:
 ///
 /// ```text
 /// macro_rules! __cases {

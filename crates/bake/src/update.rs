@@ -4,7 +4,7 @@
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// What `corpus:update` vendored.
+/// What `conformance:corpus:update` vendored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Update {
     /// The corpus's name.

@@ -2,10 +2,13 @@
 // Copyright, 2026, by Samuel Williams.
 
 use crate::Update;
+use crate::identifier::{file_identifier, identifier, is_identifier};
+use crate::list::{File, List};
 use crate::metadata::{Declaration, Metadata};
 use crate::pattern;
 use crate::process::{self, failed};
 use bake::{Error, Result};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +16,21 @@ use std::process::Command;
 
 /// The record's file name, in the corpus's directory.
 const RECORD: &str = "readme.md";
+
+/// Git's options for every command on the checkout, so that it holds the files as they are committed: without line-ending conversion, whatever the user's configuration, and with symbolic links as links, which are refused.
+const GIT_OPTIONS: [&str; 8] = [
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "core.eol=lf",
+    "-c",
+    "core.symlinks=true",
+    "-c",
+    "advice.detachedHead=false",
+];
+
+/// The checkout's attributes, which take precedence over the repository's own `.gitattributes`, so that no file is converted, filtered or re-encoded when it is checked out.
+const ATTRIBUTES: &str = "* -text -eol -filter -ident -working-tree-encoding\n";
 
 /// A corpus a suite vendors, as it declares it in `[package.metadata.conformance.corpus.NAME]`:
 ///
@@ -22,12 +40,11 @@ const RECORD: &str = "readme.md";
 /// license = "MIT"
 /// license-file = "LICENSE"
 /// include = ["*/story_*.json"]
-/// directory = "fixtures/hpack-test-case"
 /// list = "src/hpack_test_case.rs"
 /// case = "story"
 /// ```
 ///
-/// `include` gives the files to take as patterns of paths in the repository, where `*` matches any part of one component and `**` any number of components. `directory` and `list` are relative to the suite's manifest: the vendored files, with their licence file and a record, and the generated case list, a module of the suite's library. `case` is the path, in the suite's crate, of its function from a `base_conformance::CorpusFile` to the file's case. An optional `note` adds to the record what the declaration does not say.
+/// The name is lowercase ASCII letters, digits and hyphens, starting with a letter. The files are vendored in `fixtures/NAME` in the suite's package, with their licence file and a record. `include` gives the files to take as patterns of paths in the repository, where `*` matches any part of one component and `**` any number of components. `list` is the generated case list, relative to the suite's manifest: a module of the suite's library. `case` is the path, in the suite's crate, of its function from a `base_conformance::CorpusFile` to the file's case. An optional `note` adds to the record what the declaration does not say.
 #[derive(Clone, Debug)]
 pub struct Corpus {
     name: String,
@@ -40,73 +57,104 @@ pub struct Corpus {
     module: String,
 }
 
-/// A vendored file: its path in the corpus, and its case's identifier.
-struct File {
+/// A file of the checkout: its `/`-separated path, with `U+FFFD` for what is not UTF-8, and why it cannot be vendored, if it cannot.
+struct Entry {
     path: String,
-    identifier: String,
+    refusal: Option<&'static str>,
 }
 
-/// `text` as a Rust identifier: lower case, with `_` for anything else, and a leading `_` before a digit.
-fn identifier(text: &str) -> String {
-    let identifier: String = text
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                '_'
-            }
+/// Whether `name` can name a corpus: lowercase ASCII letters, digits and hyphens, starting with a letter.
+fn is_name(name: &str) -> bool {
+    name.starts_with(|character: char| character.is_ascii_lowercase())
+        && name.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
         })
+}
+
+/// Whether `path` is a relative path of plain components, none empty, `.` or `..`.
+fn is_plain(path: &str) -> bool {
+    path.split('/')
+        .all(|component| !matches!(component, "" | "." | ".."))
+}
+
+/// The module path of the list at `list`, relative to the suite's manifest, if it is a module of the suite's library: under `src/`, a file of identifiers, and not the library's or a binary's root.
+fn module(list: &str) -> Option<String> {
+    let module = list.strip_prefix("src/")?.strip_suffix(".rs")?;
+    let components: Vec<&str> = module
+        .strip_suffix("/mod")
+        .unwrap_or(module)
+        .split('/')
         .collect();
-    if identifier.starts_with(|character: char| character.is_ascii_digit()) {
-        format!("_{identifier}")
-    } else {
-        identifier
-    }
+    (components.iter().all(|component| is_identifier(component))
+        && !matches!(components.as_slice(), ["lib" | "main"] | ["bin", ..]))
+    .then(|| components.join("::"))
 }
 
-/// The file's case identifier: its path without the extension, as an identifier.
-fn file_identifier(path: &str) -> String {
-    let (directory, name) = path
-        .rsplit_once('/')
-        .map_or(("", path), |(directory, name)| (directory, name));
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    identifier(format!("{directory}/{stem}").trim_start_matches('/'))
-}
-
-/// Every file in `directory`, as `/`-separated paths after `prefix`, apart from Git's own directory.
-fn walk(directory: &Path, prefix: &str, paths: &mut Vec<String>) {
+/// Every file in `directory`, after `prefix`, apart from Git's own directory; `named` is whether `prefix` is UTF-8.
+fn walk(directory: &Path, prefix: &str, named: bool, entries: &mut Vec<Entry>) {
     for entry in fs::read_dir(directory).expect("the checkout is readable") {
         let entry = entry.expect("the checkout is readable");
-        let path = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        let name = entry.file_name();
+        let path = format!("{prefix}{}", name.to_string_lossy());
         if path == ".git" {
             continue;
         }
-        if entry
-            .file_type()
-            .expect("the checkout is readable")
-            .is_dir()
-        {
-            walk(&entry.path(), &format!("{path}/"), paths);
+        let named = named && name.to_str().is_some();
+        let file_type = entry.file_type().expect("the checkout is readable");
+        if file_type.is_dir() {
+            walk(&entry.path(), &format!("{path}/"), named, entries);
         } else {
-            paths.push(path);
+            let refusal = if !named {
+                Some("is not named in UTF-8")
+            } else if !file_type.is_file() {
+                Some("is a symbolic link or special file, not a regular file")
+            } else {
+                None
+            };
+            entries.push(Entry { path, refusal });
         }
     }
 }
 
-/// Removes `directory` and everything in it, if it exists.
-fn remove(directory: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(directory) {
+/// Treats a missing file as done.
+fn absent(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
 }
 
+/// Removes `directory` and everything in it, if it exists.
+fn remove(directory: &Path) -> io::Result<()> {
+    absent(fs::remove_dir_all(directory))
+}
+
 fn git(checkout: &Path, arguments: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
-    command.arg("-C").arg(checkout).args(arguments);
+    command
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
+        .arg("-C")
+        .arg(checkout)
+        .args(GIT_OPTIONS)
+        .args(arguments);
     process::output(command, &format!("git {}", arguments.join(" ")))
         .map(|output| output.trim().to_owned())
+}
+
+/// Adds to a failed fetch of `revision` that an abbreviated commit cannot be fetched, when it looks like one.
+fn fetch_failed(revision: &str) -> impl FnOnce(Error) -> Error {
+    move |error| {
+        if (4..40).contains(&revision.len())
+            && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            Error::new(format!(
+                "{error}; if `{revision}` abbreviates a commit, give the commit in full, or a tag or branch: Git cannot fetch an abbreviated commit"
+            ))
+        } else {
+            error
+        }
+    }
 }
 
 impl Corpus {
@@ -114,8 +162,13 @@ impl Corpus {
     ///
     /// # Errors
     ///
-    /// When no package or more than one declares it, when its declaration is malformed, or when `cargo metadata` fails.
+    /// When `name` cannot name a corpus; when no package or more than one declares it; when its declaration is malformed, names a list that is not a module of the suite's library, a case that is not a path, or a licence file or pattern that is not a relative path of plain components; when another corpus of the package would have the same section in the case list; or when `cargo metadata` fails.
     pub fn find(manifest: &Path, name: &str) -> Result<Self> {
+        if !is_name(name) {
+            return Err(Error::new(format!(
+                "the corpus name `{name}` must be lowercase ASCII letters, digits and hyphens, starting with a letter"
+            )));
+        }
         let metadata = Metadata::read(manifest, false)?;
         let suites = metadata.suites()?;
         let declaring: Vec<_> = suites
@@ -124,10 +177,10 @@ impl Corpus {
                 conformance
                     .corpus
                     .get(name)
-                    .map(|declaration| (*package, declaration))
+                    .map(|declaration| (*package, conformance, declaration))
             })
             .collect();
-        let [(package, declaration)] = declaring.as_slice() else {
+        let [(package, conformance, declaration)] = declaring.as_slice() else {
             let mut names: Vec<&str> = suites
                 .iter()
                 .flat_map(|(_, conformance)| conformance.corpus.keys().map(String::as_str))
@@ -136,20 +189,46 @@ impl Corpus {
             names.dedup();
             let mut packages: Vec<&str> = declaring
                 .iter()
-                .map(|(package, _)| package.name.as_str())
+                .map(|(package, _, _)| package.name.as_str())
                 .collect();
             packages.sort_unstable();
             return Err(Error::new(format!(
                 "the corpus `{name}` must be declared by one package, in `[package.metadata.conformance.corpus.{name}]`; it is declared by {packages:?}, and the workspace declares {names:?}"
             )));
         };
-        let module = declaration
-			.list
-			.strip_prefix("src/")
-			.and_then(|list| list.strip_suffix(".rs"))
-			.map(|module| module.strip_suffix("/mod").unwrap_or(module).replace('/', "::"))
-			.filter(|module| !module.is_empty() && module != "lib" && module != "main")
-			.ok_or_else(|| Error::new(format!("the corpus `{name}`'s list, `{}`, must be a module of the suite's library, such as `src/{}.rs`", declaration.list, identifier(name))))?;
+        let refuse = |problem: String| Error::new(format!("the corpus `{name}`'s {problem}"));
+        let module = module(&declaration.list).ok_or_else(|| {
+            refuse(format!(
+                "list, `{}`, must be a module of the suite's library, such as `src/{}.rs`",
+                declaration.list,
+                identifier(name)
+            ))
+        })?;
+        if !declaration.case.split("::").all(is_identifier) {
+            return Err(refuse(format!(
+                "case, `{}`, must be the path of the suite's function from a `CorpusFile` to its case, such as `stories::story`",
+                declaration.case
+            )));
+        }
+        if let Some(path) = [&declaration.license_file]
+            .into_iter()
+            .chain(&declaration.include)
+            .find(|path| !is_plain(path))
+        {
+            return Err(refuse(format!(
+                "licence file and patterns must be relative paths in the repository, without empty, `.` or `..` components, unlike `{path}`"
+            )));
+        }
+        let section = identifier(name);
+        if let Some(other) = conformance
+            .corpus
+            .keys()
+            .find(|other| *other != name && identifier(other) == section)
+        {
+            return Err(refuse(format!(
+                "section in its case list, `{section}`, would be the corpus `{other}`'s too; rename one of them"
+            )));
+        }
         Ok(Self {
             name: name.to_owned(),
             package: package.name.clone(),
@@ -169,18 +248,21 @@ impl Corpus {
         })
     }
 
-    /// Fetches the corpus at `revision`, a commit, tag or branch, into `target/` in the workspace root; replaces its vendored directory with the files its declaration takes, its licence file and a record; and writes its case list.
-    ///
-    /// # Errors
-    ///
-    /// When the corpus cannot be fetched at `revision`; when the declaration takes no file, names a licence file the repository does not have, takes a file at the record's path, or takes two files with the same case identifier; or when the files cannot be written.
-    pub fn update(&self, revision: &str) -> Result<Update> {
+    /// Fetches the corpus at `revision` into its checkout, byte for byte as committed, returning the commit.
+    fn fetch(&self, revision: &str) -> Result<String> {
         let checkout = self.checkout.as_path();
-        let commit = remove(checkout)
+        let preparing = || failed(format!("preparing {}", checkout.display()));
+        remove(checkout)
             .and_then(|()| fs::create_dir_all(checkout))
-            .map_err(failed(format!("preparing {}", checkout.display())))
+            .map_err(preparing())
             .and_then(|()| git(checkout, &["init", "--quiet"]))
             .and_then(|_| {
+                let info = checkout.join(".git").join("info");
+                fs::create_dir_all(&info)
+                    .and_then(|()| fs::write(info.join("attributes"), ATTRIBUTES))
+                    .map_err(preparing())
+            })
+            .and_then(|()| {
                 git(
                     checkout,
                     &[
@@ -188,113 +270,172 @@ impl Corpus {
                         "--quiet",
                         "--depth",
                         "1",
+                        "--",
                         &self.declaration.repository,
                         revision,
                     ],
                 )
+                .map_err(fetch_failed(revision))
             })
-            .and_then(|_| {
-                git(
-                    checkout,
-                    &[
-                        "-c",
-                        "advice.detachedHead=false",
-                        "checkout",
-                        "--quiet",
-                        "FETCH_HEAD",
-                    ],
-                )
-            })
-            .and_then(|_| git(checkout, &["rev-parse", "HEAD"]))?;
-        let mut paths = Vec::new();
-        walk(checkout, "", &mut paths);
-        paths.sort();
-        let files: Vec<File> = paths
-            .iter()
-            .filter(|path| {
-                self.declaration
-                    .include
-                    .iter()
-                    .any(|pattern| pattern::matches(pattern, path))
-            })
-            .map(|path| File {
-                identifier: file_identifier(path),
-                path: path.clone(),
-            })
-            .collect();
+            .and_then(|_| git(checkout, &["checkout", "--quiet", "FETCH_HEAD", "--"]))
+            .and_then(|_| git(checkout, &["rev-parse", "--verify", "HEAD"]))
+    }
+
+    /// Fetches the corpus at `revision`, a commit, tag or branch, into `target/` in the workspace root; replaces its vendored directory, `fixtures/NAME` in the suite's package, with the files its declaration takes, its licence file and a record; and writes its case list.
+    ///
+    /// Every file is checked before the directory is touched, and the new directory is written beside it and renamed into its place, so that a failure leaves the vendored corpus as it was.
+    ///
+    /// # Errors
+    ///
+    /// When the corpus cannot be fetched at `revision`; when the declaration takes no file, names a licence file the repository does not have, takes a file at the record's path, takes two files with the same case identifier, or takes a file, or names a licence file, that is a symbolic link or special file, or not named in UTF-8; when a file it takes is not UTF-8; or when the files cannot be written.
+    pub fn update(&self, revision: &str) -> Result<Update> {
+        let commit = self.fetch(revision)?;
+        let checkout = self.checkout.as_path();
+        let declaration = &self.declaration;
         let problem = |problem: String| {
             Err(Error::new(format!(
                 "the corpus `{}` at {commit}: {problem}",
                 self.name
             )))
         };
-        if files.is_empty() {
-            return problem(format!("no file matches {:?}", self.declaration.include));
+        let mut entries = Vec::new();
+        walk(checkout, "", true, &mut entries);
+        entries.sort_unstable_by(|entry, other| entry.path.cmp(&other.path));
+        let taken: Vec<&Entry> = entries
+            .iter()
+            .filter(|entry| {
+                declaration
+                    .include
+                    .iter()
+                    .any(|pattern| pattern::matches(pattern, &entry.path))
+            })
+            .collect();
+        if taken.is_empty() {
+            return problem(format!("no file matches {:?}", declaration.include));
         }
-        if !paths.contains(&self.declaration.license_file) {
+        let Ok(license) =
+            entries.binary_search_by(|entry| entry.path.as_str().cmp(&declaration.license_file))
+        else {
             return problem(format!(
                 "there is no licence file `{}`",
-                self.declaration.license_file
+                declaration.license_file
             ));
-        }
-        if let Some(file) = files
+        };
+        let license = &entries[license];
+        let license_taken = taken.iter().any(|entry| entry.path == license.path);
+        let copied: Vec<&Entry> = taken
             .iter()
-            .find(|file| file.path.eq_ignore_ascii_case(RECORD))
+            .copied()
+            .chain((!license_taken).then_some(license))
+            .collect();
+        if let Some((entry, refusal)) = copied
+            .iter()
+            .find_map(|entry| entry.refusal.map(|refusal| (entry, refusal)))
+        {
+            return problem(format!("`{}` {refusal}", entry.path));
+        }
+        if let Some(entry) = copied
+            .iter()
+            .find(|entry| entry.path.eq_ignore_ascii_case(RECORD))
         {
             return problem(format!(
                 "`{}` would replace the record, `{RECORD}`",
+                entry.path
+            ));
+        }
+        let files: Vec<File> = taken
+            .iter()
+            .map(|entry| File {
+                identifier: file_identifier(&entry.path),
+                path: entry.path.clone(),
+            })
+            .collect();
+        let mut identifiers = HashMap::with_capacity(files.len());
+        for file in &files {
+            if let Some(earlier) = identifiers.insert(file.identifier.as_str(), file.path.as_str())
+            {
+                return problem(format!(
+                    "`{earlier}` and `{}` would both be the case `{}`",
+                    file.path, file.identifier
+                ));
+            }
+        }
+        let contents: Vec<Vec<u8>> = copied
+            .iter()
+            .map(|entry| fs::read(checkout.join(&entry.path)).expect("the checkout is readable"))
+            .collect();
+        if let Some(file) = files
+            .iter()
+            .zip(&contents)
+            .find_map(|(file, contents)| std::str::from_utf8(contents).is_err().then_some(file))
+        {
+            return problem(format!(
+                "`{}` is not UTF-8, as `include_str!` requires",
                 file.path
             ));
         }
-        let duplicate = files.iter().enumerate().find_map(|(index, file)| {
-            files[..index]
-                .iter()
-                .find(|earlier| earlier.identifier == file.identifier)
-                .map(|earlier| (earlier, file))
-        });
-        if let Some((earlier, file)) = duplicate {
-            return problem(format!(
-                "`{}` and `{}` would both be the case `{}`",
-                earlier.path, file.path, file.identifier
-            ));
-        }
-        let directory = self.package_directory.join(&self.declaration.directory);
-        let list = self.package_directory.join(&self.declaration.list);
-        let copied: Vec<&str> = files
-            .iter()
-            .map(|file| file.path.as_str())
-            .chain(
-                Some(self.declaration.license_file.as_str())
-                    .filter(|license| !files.iter().any(|file| file.path == *license)),
-            )
-            .collect();
-        remove(&directory)
+        let fixtures = self.package_directory.join("fixtures");
+        let directory = fixtures.join(&self.name);
+        let staging = fixtures.join(format!(".{}.update", self.name));
+        let previous = fixtures.join(format!(".{}.previous", self.name));
+        let relative = format!("fixtures/{}", self.name);
+        let list = self.package_directory.join(&declaration.list);
+        let command = self.command(&commit);
+        remove(&staging)
             .and_then(|()| {
-                copied.iter().try_for_each(|path| {
-                    let target = directory.join(path);
-                    fs::create_dir_all(
-                        target
-                            .parent()
-                            .expect("a vendored file is in the corpus's directory"),
-                    )
-                    .and_then(|()| fs::copy(checkout.join(path), &target))
-                    .map(drop)
-                })
+                copied
+                    .iter()
+                    .zip(&contents)
+                    .try_for_each(|(entry, contents)| {
+                        let target = staging.join(&entry.path);
+                        fs::create_dir_all(
+                            target
+                                .parent()
+                                .expect("a vendored file is in the corpus's directory"),
+                        )
+                        .and_then(|()| fs::write(&target, contents))
+                    })
             })
-            .and_then(|()| fs::write(directory.join(RECORD), self.record(&commit, files.len())))
+            .and_then(|()| {
+                fs::write(
+                    staging.join(RECORD),
+                    self.record(&command, &commit, files.len()),
+                )
+            })
+            .and_then(|()| remove(&previous))
+            .and_then(|()| absent(fs::rename(&directory, &previous)))
+            .and_then(|()| fs::rename(&staging, &directory))
+            .inspect_err(|_| {
+                // Best effort: the failure is what is reported.
+                let _ = remove(&staging);
+            })
+            .and_then(|()| remove(&previous))
             .and_then(|()| {
                 fs::create_dir_all(
                     list.parent()
                         .expect("the list is in the suite's `src` directory"),
                 )
             })
-            .and_then(|()| fs::write(&list, self.list(&commit, &files)))
+            .and_then(|()| {
+                let source = List {
+                    name: &self.name,
+                    command: &command,
+                    directory: &relative,
+                    depth: Path::new(&declaration.list).components().count() - 1,
+                    module: &self.module,
+                    case: &declaration.case,
+                    license: &declaration.license_file,
+                    files: &files,
+                }
+                .source();
+                fs::write(&list, source)
+            })
             .map_err(failed(format!("writing the corpus `{}`", self.name)))
             .map(|()| Update {
                 corpus: self.name.clone(),
                 package: self.package.clone(),
-                repository: self.declaration.repository.clone(),
-                revision: commit,
+                repository: declaration.repository.clone(),
+                revision: commit.clone(),
                 file_count: files.len(),
                 directory,
                 list,
@@ -302,11 +443,14 @@ impl Corpus {
     }
 
     fn command(&self, commit: &str) -> String {
-        format!("cargo bake corpus:update {} --revision {commit}", self.name)
+        format!(
+            "cargo bake conformance:corpus:update {} --revision {commit}",
+            self.name
+        )
     }
 
     /// The record: where the files came from, at which revision, under which licence, and what was taken.
-    fn record(&self, commit: &str, file_count: usize) -> String {
+    fn record(&self, command: &str, commit: &str, file_count: usize) -> String {
         let declaration = &self.declaration;
         let note = declaration
             .note
@@ -322,7 +466,6 @@ impl Corpus {
             "# {name}\n\nVendored from <{repository}> at `{commit}`, unchanged, by `{command}`, as `{package}` declares it in `[package.metadata.conformance.corpus.{name}]`. It is licensed under {license}; its licence file, `{license_file}`, is beside this record.\n\n{note}The {file_count} files matching {include} are taken, each a case in `{list}`.\n\nThe record is generated with the files: update the corpus rather than editing either.\n",
             name = self.name,
             repository = declaration.repository,
-            command = self.command(commit),
             package = self.package,
             license = declaration.license,
             license_file = declaration.license_file,
@@ -330,105 +473,54 @@ impl Corpus {
             list = declaration.list,
         )
     }
-
-    /// The case list: the files, compiled in, and the hidden macro that appends their section to a suite's case list.
-    fn list(&self, commit: &str, files: &[File]) -> String {
-        let section = identifier(&self.name);
-        let depth = Path::new(&self.declaration.list).components().count() - 1;
-        let directory = format!(
-            "{}{}",
-            "../".repeat(depth),
-            self.declaration.directory.trim_end_matches('/')
-        );
-        let mut entries = String::new();
-        let mut cases = String::new();
-        for (index, file) in files.iter().enumerate() {
-            entries.push_str(&format!("\tCorpusFile {{\n\t\tidentifier: \"{}\",\n\t\tpath: \"{}\",\n\t\tcontents: include_str!(\"{directory}/{}\"),\n\t}},\n", file.identifier, file.path, file.path));
-            cases.push_str(&format!(
-                "\t\t\t\t{} => $crate::{}($crate::{}::FILES[{index}]),\n",
-                file.identifier, self.declaration.case, self.module
-            ));
-        }
-        let license = &self.declaration.license_file;
-        let unlisted = if files.iter().any(|file| file.path == *license) {
-            format!("[\"{RECORD}\"]")
-        } else {
-            format!("[\"{RECORD}\", \"{license}\"]")
-        };
-        format!(
-            r#"// @generated by `{command}`, from the files vendored in `{directory_name}`; do not edit.
-
-//! The corpus `{name}` as cases, one per vendored file, generated with the files.
-//!
-//! `FILES` holds each file, compiled in. The hidden macro `__{section}_corpus` appends the section `{section}`, a case per file made by `{case}`, to the arguments it is given, and invokes the macro named first with them, as a suite's case-list macro does with `$crate::__base_conformance::expand_cases`.
-
-use crate::__base_conformance::CorpusFile;
-
-/// Each vendored file, in the order of their paths.
-pub static FILES: [CorpusFile; {file_count}] = [
-{entries}];
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __{section}_corpus {{
-	(($($callback:tt)*) $($arguments:tt)*) => {{
-		$($callback)*! {{
-			$($arguments)*
-			{section} {{
-{cases}			}}
-		}}
-	}};
-}}
-
-#[cfg(test)]
-mod tests {{
-	/// Every file vendored in `{directory_name}`, apart from the record and the licence file, as `/`-separated paths after `prefix`.
-	fn walk(directory: &std::path::Path, prefix: &str, paths: &mut Vec<String>) {{
-		for entry in std::fs::read_dir(directory).unwrap() {{
-			let entry = entry.unwrap();
-			let path = format!("{{prefix}}{{}}", entry.file_name().to_str().unwrap());
-			if entry.file_type().unwrap().is_dir() {{
-				walk(&entry.path(), &format!("{{path}}/"), paths);
-			}} else {{
-				paths.push(path);
-			}}
-		}}
-	}}
-
-	#[test]
-	fn lists_every_vendored_file() {{
-		let mut vendored = Vec::new();
-		walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("{directory_name}"), "", &mut vendored);
-		vendored.retain(|path| !{unlisted}.contains(&path.as_str()));
-		vendored.sort();
-		let listed: Vec<&str> = super::FILES.iter().map(|file| file.path).collect();
-		assert_eq!(vendored, listed, "the files vendored in `{directory_name}` are not those listed; run `{command}`");
-	}}
-}}
-"#,
-            command = self.command(commit),
-            directory_name = self.declaration.directory,
-            name = self.name,
-            case = self.declaration.case,
-            file_count = files.len(),
-        )
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{file_identifier, identifier};
+    use super::{is_name, is_plain, module};
 
     #[test]
-    fn names_cases_by_path() {
-        assert_eq!(identifier("hpack-test-case"), "hpack_test_case");
-        assert_eq!(file_identifier("nghttp2/story_00.json"), "nghttp2_story_00");
+    fn validates_names_and_paths() {
+        assert!(is_name("hpack-test-case"));
+        assert!(is_name("qifs2"));
+        assert!(!is_name(""));
+        assert!(!is_name("2qifs"));
+        assert!(!is_name("-qifs"));
+        assert!(!is_name("Qifs"));
+        assert!(!is_name("q_ifs"));
+        assert!(!is_name("../qifs"));
+        assert!(is_plain("LICENSE"));
+        assert!(is_plain("**/*.json"));
+        assert!(!is_plain(""));
+        assert!(!is_plain("/LICENSE"));
+        assert!(!is_plain("a//b"));
+        assert!(!is_plain("./LICENSE"));
+        assert!(!is_plain("../LICENSE"));
+        assert!(!is_plain("a/"));
+    }
+
+    #[test]
+    fn finds_the_list_module() {
+        assert_eq!(module("src/stories.rs").as_deref(), Some("stories"));
+        assert_eq!(module("src/corpus/mod.rs").as_deref(), Some("corpus"));
         assert_eq!(
-            file_identifier("raw-data/story_31.json"),
-            "raw_data_story_31"
+            module("src/corpus/stories.rs").as_deref(),
+            Some("corpus::stories")
         );
-        assert_eq!(file_identifier("Story.Final.json"), "story_final");
-        assert_eq!(file_identifier("00"), "_00");
-        assert_eq!(file_identifier("a/b/C"), "a_b_c");
+        for list in [
+            "stories.rs",
+            "src/stories",
+            "src/lib.rs",
+            "src/main.rs",
+            "src/mod.rs",
+            "src/bin/stories.rs",
+            "src/../stories.rs",
+            "src//stories.rs",
+            "src/hpack-test-case.rs",
+            "src/type.rs",
+            "src/lib.rs/stories.rs",
+        ] {
+            assert_eq!(module(list), None, "{list}");
+        }
     }
 }
