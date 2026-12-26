@@ -156,7 +156,7 @@ fn named(result: io::Result<()>, operation: fmt::Arguments) -> io::Result<()> {
     result.map_err(|error| io::Error::new(error.kind(), format!("{operation}: {error}")))
 }
 
-/// Puts the staged directory and list in the places of `directory` and `list`, the old directory moved aside to `previous` until both are. When either cannot be put in place, the old directory is moved back, so that the corpus and its list are as they were, and the error is returned.
+/// Puts the staged directory and list in the places of `directory` and `list`, the old directory moved aside to `previous` until both are. When either cannot be put in place, the new directory is moved back to `staging` and the old back in its place, so that the corpus and its list are as they were, and the error is returned.
 fn swap(
     staging: &Path,
     directory: &Path,
@@ -189,8 +189,9 @@ fn swap(
                 )
             })
             .inspect_err(|_| {
-                // Best effort: the failure is what is reported.
-                let _ = remove(directory).and_then(|()| absent(fs::rename(previous, directory)));
+                // Best effort, by renames alone: the new directory goes back to where it was staged, for the update to remove, and the old back in its place. The failure is what is reported.
+                let _ = absent(fs::rename(directory, staging))
+                    .and_then(|()| absent(fs::rename(previous, directory)));
             })
         })
         .and_then(|()| remove_previous())
@@ -667,10 +668,16 @@ mod tests {
             )),
             "{error}"
         );
-        // The new directory was in place, and is removed, with the old moved back; nothing else is left.
+        // The new directory was in place, and is moved back to where it was staged, with the old moved back to its place; nothing else is left.
         assert_eq!(
             staged.tree(),
             [
+                (PathBuf::from(".corpus.update"), None),
+                (PathBuf::from(".corpus.update/new"), None),
+                (
+                    PathBuf::from(".corpus.update/new/case.txt"),
+                    Some(b"new case\n".to_vec())
+                ),
                 (PathBuf::from("corpus"), None),
                 (PathBuf::from("corpus/old"), None),
                 (
