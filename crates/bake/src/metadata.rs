@@ -88,7 +88,14 @@ impl Metadata {
     pub(crate) fn read(manifest: &Path, resolve: bool) -> Result<Self> {
         let mut command = Command::new("cargo");
         command
-            .args(["metadata", "--format-version", "1", "--manifest-path"])
+            .args([
+                "metadata",
+                "--color",
+                "never",
+                "--format-version",
+                "1",
+                "--manifest-path",
+            ])
             .arg(manifest)
             .arg(if resolve {
                 "--all-features"
