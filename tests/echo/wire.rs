@@ -534,7 +534,7 @@ fn writes_each_piece_of_a_split_transmission() {
     );
     assert_eq!(outcome.verdict, Verdict::Pass);
     let transcript = outcome.transcript.to_string();
-    assert!(transcript.contains("sent 1 bytes: \"h\""));
+    assert!(transcript.contains("sent 1 byte: \"h\""));
     assert!(transcript.contains("sent 3 bytes: \"el\\n\""));
     assert!(transcript.contains("sent 3 bytes: \"lo\\n\""));
 }
