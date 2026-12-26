@@ -458,6 +458,28 @@ fn refuses_arguments_it_does_not_accept() {
         error(&["run", "--client-time-limit", "soon", "--", "client"]),
         "`--client-time-limit soon`: expected a number of seconds"
     );
+    // A limit too long for the clock to reach is no limit.
+    let files = directory("unlimited");
+    let report = path(&files, "report.jsonl");
+    let (result, summary) = execute(&[
+        "run",
+        "--report",
+        &report,
+        "--client-time-limit",
+        "1e19",
+        "--client-connect-time-limit",
+        "1e19",
+        "--",
+        "bash",
+        "-c",
+        CLIENT,
+        "bash",
+    ]);
+    assert_eq!(result, Ok(true), "{summary}");
+    assert_eq!(
+        error(&["run", "--client-connect-time-limit", "-1", "--", "client"]),
+        "`--client-connect-time-limit -1`: expected a number of seconds"
+    );
     assert_eq!(
         error(&["run", "--feature", "lower", "--", "client"]),
         "the feature `lower`: expected one of [\"upper\"]"
@@ -694,19 +716,22 @@ fn stops_a_client_that_does_not_exit() {
         &report,
         "--client-time-limit",
         "0.1",
+        "--client-connect-time-limit",
+        "0.5",
         "--",
         "bash",
         "-c",
         "sleep 30; true",
     ]);
-    assert!(start.elapsed() < std::time::Duration::from_secs(13));
+    // The peer waits half a second for the client to connect, and the client a tenth of a second more.
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
     assert_eq!(result, Ok(false));
     let pings = &records(&report)[1];
     // The limit runs once the peer has given up waiting for the client to connect.
     assert!(
         pings["verdict"]["reason"]
             .to_string()
-            .contains("no connection within 10000 ms"),
+            .contains("no connection within 500 ms"),
         "{pings}"
     );
     let missing = execute(&["run", "--report", &report, "--", "/nonexistent/client"]);

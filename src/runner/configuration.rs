@@ -33,6 +33,8 @@ pub(super) struct Configuration {
     pub(super) cases: Vec<String>,
     /// How long a client under test may run once the peer has finished its case, by `--client-time-limit`; the protocol's timeout by default.
     pub(super) client_time_limit: Option<Duration>,
+    /// How long the peer waits for a client under test to connect, by `--client-connect-time-limit`; 10 s by default.
+    pub(super) client_connect_time_limit: Option<Duration>,
     pub(super) tls: bool,
     #[cfg(feature = "tls")]
     pub(super) server_name: Option<String>,
@@ -48,13 +50,24 @@ pub(super) struct Configuration {
 
 /// The `run` command's usage.
 #[cfg(feature = "tls")]
-pub(super) const USAGE: &str = "run (--server HOST:PORT | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--tls [--server-name NAME] [--trust-root FILE] [--certificate FILE --key FILE] [--alpn PROTOCOL]...]";
+pub(super) const USAGE: &str = "run (--server HOST:PORT | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS] [--tls [--server-name NAME] [--trust-root FILE] [--certificate FILE --key FILE] [--alpn PROTOCOL]...]";
 /// The `run` command's usage.
 #[cfg(not(feature = "tls"))]
-pub(super) const USAGE: &str = "run (--server HOST:PORT | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS]";
+pub(super) const USAGE: &str = "run (--server HOST:PORT | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS]";
 
 /// The options that may be given more than once, each time adding a value.
 const REPEATED: [&str; 3] = ["--feature", "--case", "--alpn"];
+
+/// The duration `value` gives `option`, in seconds.
+fn seconds(option: &str, value: &str) -> Result<Duration, Reason> {
+    value
+        .parse::<f64>()
+        .ok()
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .ok_or_else(|| {
+            Reason::new(format!("`{option} {value}`")).with_expected("a number of seconds")
+        })
+}
 
 /// The server `value` names, as `HOST:PORT`, resolved to its addresses.
 fn server(value: &str) -> Result<Target, Reason> {
@@ -123,6 +136,7 @@ impl Configuration {
             transcripts: None,
             cases: Vec::new(),
             client_time_limit: None,
+            client_connect_time_limit: None,
             tls,
             #[cfg(feature = "tls")]
             server_name: None,
@@ -145,14 +159,10 @@ impl Configuration {
                 "--transcripts" => configuration.transcripts = Some(value.into()),
                 "--case" => configuration.cases.push(value),
                 "--client-time-limit" => {
-                    let limit = value
-                        .parse::<f64>()
-                        .ok()
-                        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
-                    configuration.client_time_limit = Some(limit.ok_or_else(|| {
-                        Reason::new(format!("`--client-time-limit {value}`"))
-                            .with_expected("a number of seconds")
-                    })?);
+                    configuration.client_time_limit = Some(seconds(&name, &value)?);
+                }
+                "--client-connect-time-limit" => {
+                    configuration.client_connect_time_limit = Some(seconds(&name, &value)?);
                 }
                 #[cfg(feature = "tls")]
                 "--server-name" => configuration.server_name = Some(value),
