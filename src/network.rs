@@ -7,6 +7,7 @@
 
 mod client_case;
 mod codec;
+mod pieces;
 mod server_case;
 mod server_target;
 #[cfg(feature = "tls")]

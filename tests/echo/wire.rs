@@ -502,10 +502,9 @@ fn fails_a_case_that_cannot_be_encoded() {
         ]),
         Behaviour::default(),
     );
-    assert!(
-        reason(&split)
-            .ends_with("split: expected offsets within the 3 bytes encoded, observed [5]")
-    );
+    assert!(reason(&split).ends_with(
+        "split: expected increasing offsets from 1 within the 3 bytes encoded, observed [5]"
+    ));
     let missing = run(
         server("missing").steps([connect(), send(Frame::Filler(Integer::captured("size")))]),
         Behaviour::default(),

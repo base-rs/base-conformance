@@ -273,7 +273,7 @@ fn step<'a, P: Protocol, E: Encoder<P>>(
                             .collect(),
                     ),
                 )]),
-                Split::Every(size) => Node::Map(vec![("every", Node::Unsigned(*size as u64))]),
+                Split::Every(size) => Node::Map(vec![("every", Node::Unsigned(size.get() as u64))]),
             };
             vec![
                 kind("send"),

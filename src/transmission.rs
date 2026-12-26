@@ -3,6 +3,7 @@
 
 use crate::{Payload, Protocol, Split};
 use std::fmt;
+use std::num::NonZeroUsize;
 
 /// What one send step sends: frames and raw bytes, encoded in order into one sequence of bytes, written in pieces split at the given offsets or every given number of bytes.
 ///
@@ -53,13 +54,13 @@ impl<P: Protocol> Transmission<P> {
         self
     }
 
-    /// Splits the encoded bytes into separate writes of `size` bytes each, the last holding what remains, as Autobahn|Testsuite's `chopsize` does, so that a case need not know how many bytes its frames encode to.
+    /// Splits the encoded bytes into separate writes of `size` bytes each, the last holding what remains, so that a case need not know how many bytes its frames encode to. The bytes are split as one sequence, across frames; Autobahn|Testsuite's `chopsize` chops each frame on its own, so a port of it sends each frame in a transmission of its own.
     ///
     /// # Panics
     ///
     /// When `size` is 0, which is a mistake in the case.
     pub fn split_every(mut self, size: usize) -> Self {
-        assert!(size > 0, "`split_every` takes a size from 1, not 0");
+        let size = NonZeroUsize::new(size).expect("`split_every` takes a size from 1, not 0");
         self.split = Split::Every(size);
         self
     }
