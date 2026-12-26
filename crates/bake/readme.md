@@ -39,10 +39,6 @@ cargo bake conformance:check
 
 Each file's case is named after its path in the corpus, such as `nghttp2_story_00` for `nghttp2/story_00.json`, so that names are unique in the suite. The suite's case-list macro passes its arguments through the generated macro, as [`expand_cases!`](https://docs.rs/base-conformance/latest/base_conformance/macro.expand_cases.html) describes.
 
-## Releases
-
-See [releases.md](../../releases.md).
-
 ## Contributing
 
 Open an issue or pull request on [GitHub](https://github.com/base-rs/base-conformance).

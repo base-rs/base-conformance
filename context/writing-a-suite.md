@@ -1,0 +1,209 @@
+# Writing a Suite
+
+This guide explains how a conformance suite is built on `base-conformance`: its protocol, its cases, the macros that make each case a named test of an implementation, and the optional wire driver, export and runner.
+
+## Where a suite lives
+
+A suite is a crate of its own in the workspace of its protocol's implementation, named after the implementation with `-conformance`, such as `base-http-websocket-conformance` beside `base-http-websocket`. The implementation depends on it only as a development dependency, by path and version. The suite depends on `base-conformance`, on another suite only for its reference model, and on protocol-independent libraries, never on the implementation it tests. Its manifest names what it must not reach, and `cargo bake conformance:check`, from `bake-conformance`, enforces the rule:
+
+```toml
+[package.metadata.conformance]
+forbidden = ["base-http", "base-http-websocket"]
+```
+
+## The protocol
+
+A suite's `Protocol` gives the model its vocabulary: the frames the test peer sends, the observations it reads, the patterns that judge them, the handshake that opens a connection, and the optional features an implementation may declare. Here, a server echoes each line it is sent:
+
+```rust
+use base_conformance::*;
+use std::fmt;
+use std::time::Duration;
+
+#[derive(Debug)]
+pub enum Lines {}
+
+/// The optional features of the protocol, which an implementation declares when it supports them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+	Upper,
+}
+
+impl base_conformance::Feature for Feature {
+	const ALL: &'static [Self] = &[Self::Upper];
+
+	fn name(&self) -> &'static str {
+		"upper"
+	}
+}
+
+/// What a case expects to observe.
+#[derive(Debug)]
+pub enum Line {
+	Is(&'static str),
+}
+
+impl fmt::Display for Line {
+	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::Is(line) => write!(formatter, "the line {line:?}"),
+		}
+	}
+}
+
+impl Pattern<Lines> for Line {
+	type State = ();
+
+	fn observe(&self, _: &mut (), event: &Event<Lines>, _: &Captures) -> Progress {
+		match (self, event) {
+			(Self::Is(expected), Event::Observed(line)) if line == expected => Progress::Matched(None),
+			(_, Event::Observed(line)) => Progress::Mismatched(Reason::new(format!("{self}")).with_observed(format!("{line:?}"))),
+			(_, event) => Progress::Mismatched(Reason::new(format!("{self}")).with_observed(format!("{event:?}"))),
+		}
+	}
+}
+
+impl Protocol for Lines {
+	const NAME: &'static str = "lines";
+	const TIMEOUT: Duration = Duration::from_secs(1);
+	type Feature = Feature;
+	type Handshake = ();
+	type Frame = &'static str;
+	type Observation = String;
+	type Report = String;
+	type Pattern = Line;
+
+	fn handshake(_: &(), _: Role, _: &[Feature]) -> Vec<Step<Self>> {
+		vec![connect()]
+	}
+}
+
+/// A case is data: its metadata, with the requirement it checks, and its steps.
+pub fn echoes_a_line() -> Case<Lines> {
+	Case::server("echoes_a_line")
+		.reference(Section::new("Lines", "2"), Level::Must, "the server MUST echo each line")
+		.steps([open(()), send("hello"), expect(Line::Is("hello"))])
+}
+
+assert_eq!(echoes_a_line().identifier(), "echoes_a_line");
+```
+
+A case's origin names where it comes from, its specification by default, or an upstream suite or corpus with `Origin::upstream`, as a ported Autobahn case gives its identifier. A case the model cannot express is written as a function over the `Session`, with the reason, and is exported with its metadata only.
+
+## Case lists and tests
+
+A suite writes each case list once, in a hidden macro that passes its mode to `expand_cases!`, and builds on it a public test macro, for implementations, and a listing function, for the runner and export. The suite re-exports this crate as `__base_conformance`, hidden, so its macros reach it from the implementation's crate:
+
+```text
+#[doc(hidden)]
+pub use base_conformance as __base_conformance;
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __server_cases {
+    ($($mode:tt)*) => {
+        $crate::__base_conformance::expand_cases! { ($($mode)*) protocol: $crate::Lines;
+            echoing {
+                echoes_a_line => $crate::echoes_a_line(),
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! server_tests {
+    (run: $($run:tt)::+ $(, features: [$($feature:ident),* $(,)?])? $(, expect: { $($expect:tt)* })? $(,)?) => {
+        $crate::__server_cases! { tests { run: $($run)::+, features: [$($($crate::Feature::$feature),*)?], expect: { $($($expect)*)? } } }
+    };
+}
+
+pub fn server_cases() -> Vec<base_conformance::Case<Lines>> {
+    __server_cases!(list)
+}
+```
+
+In `list` mode the expansion is the cases themselves:
+
+```rust
+# use base_conformance::*;
+# #[derive(Debug)]
+# pub enum Lines {}
+# #[derive(Debug)]
+# pub struct Line;
+# impl std::fmt::Display for Line { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a line") } }
+# impl Pattern<Lines> for Line { type State = (); fn observe(&self, _: &mut (), _: &Event<Lines>, _: &Captures) -> Progress { Progress::Pending } }
+# impl Protocol for Lines {
+#     const NAME: &'static str = "lines";
+#     const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+#     type Feature = NoFeature;
+#     type Handshake = ();
+#     type Frame = &'static str;
+#     type Observation = String;
+#     type Report = String;
+#     type Pattern = Line;
+#     fn handshake(_: &(), _: Role, _: &[NoFeature]) -> Vec<Step<Self>> { vec![connect()] }
+# }
+fn echoes_a_line() -> Case<Lines> {
+	Case::server("echoes_a_line").steps([open(()), send("hello"), expect(Line)])
+}
+
+let cases: Vec<Case<Lines>> = base_conformance::expand_cases! { (list) protocol: Lines;
+	echoing {
+		echoes_a_line => echoes_a_line(),
+	}
+};
+assert_eq!(cases.len(), 1);
+```
+
+An implementation invokes the test macro in its own tests, with its runner function, the features it declares, and the verdicts other than a pass it expects, each with its reason. Each case becomes a `#[test]` named after it, in a module per section, and a generated `listed_verdicts` test checks the expectations against the suite:
+
+```text
+mod conformance {
+    lines_conformance::server_tests!(run: super::run_server, features: [Upper], expect: {
+        echoes_a_line: non_strict("answers after a delay"),
+    });
+}
+```
+
+A case for an undeclared feature is reported unimplemented and not run; a case listed as expected but now passing fails, so the list stays true; `unimplemented` cannot be listed.
+
+## Grading
+
+The same rules apply wherever a case runs, through a `Declaration` of the implementation's features and expected verdicts:
+
+```rust
+use base_conformance::*;
+
+let declaration: Declaration<NoFeature> = Declaration::new([], [ExpectedVerdict::non_strict("answers_late", "answers after its timeout")]);
+assert!(declaration.grade("echoes_a_line", &Verdict::Pass).is_ok());
+assert!(declaration.grade("answers_late", &Verdict::NonStrict(Reason::new("answered late"))).is_ok());
+// A non-strict verdict that is not listed fails, as h2spec's strict mode does.
+assert!(declaration.grade("echoes_a_line", &Verdict::NonStrict(Reason::new("answered late"))).is_err());
+// A listed case that now passes fails, saying the entry should be removed.
+assert!(declaration.grade("answers_late", &Verdict::Pass).is_err());
+```
+
+## Running over the wire
+
+With the `network` feature, a wire suite implements `WireProtocol`, giving its codec and the URL a client under test is given, and its runner functions run cases over real sockets. `ServerCase::run` runs a case against a server's address on the calling thread; `ClientCase` binds a loopback listener for the case, gives the client its URL, and judges what the client reports. With the `tls` feature, both carry rustls configurations the caller supplies, with its cryptographic provider.
+
+```text
+fn run_server(case: ServerCase<Lines>) -> Completed<Lines> {
+    let server = start_server();
+    case.run(server.address())
+}
+```
+
+## Export and the runner
+
+With the `export` feature, `export::Export` writes a suite's cases as JSON with the versioned schema in `schema/export.json`, each frame with the bytes the suite's reference `Encoder` makes of it, for implementations in other languages or a Lean model. With the `runner` feature, a suite builds its own binary on `runner::Runner`, as Autobahn and h2spec are each one tool for their protocol: `run` against a server's address or a client command, `list`, `export`, and `compare` with an upstream's report by origin.
+
+```text
+fn main() -> std::process::ExitCode {
+    Runner::new(lines_conformance::server_and_client_cases).client_report(read_report).main()
+}
+```
+
+## Vendored corpora
+
+A corpus that is data by nature, such as hpack-test-case, is vendored in the suite's `fixtures/` directory and updated by `cargo bake corpus:update NAME --revision REVISION`, as the suite declares it in `[package.metadata.conformance.corpus.NAME]`; see the `bake-conformance` readme. The task writes the committed case list: a module with each file compiled in as a `CorpusFile`, and a hidden macro that appends a case per file, made by the suite's function, to the suite's case list.

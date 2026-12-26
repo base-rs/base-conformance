@@ -59,3 +59,7 @@ pub use step::{
 };
 pub use transcript::{Entry, Record, Transcript};
 pub use verdict::{Verdict, VerdictKind};
+
+#[cfg(doctest)]
+#[doc = include_str!("../context/writing-a-suite.md")]
+struct WritingASuiteGuide;
