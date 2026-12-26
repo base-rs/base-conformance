@@ -783,8 +783,15 @@ fn describes_steps() {
         assert!(debug.contains(name), "{name} in {debug}");
     }
     assert_eq!(
+        Transmission::<Echo>::new()
+            .bytes(*b"abc")
+            .split_every(2)
+            .to_string(),
+        "\"abc\", split in 2-byte pieces"
+    );
+    assert_eq!(
         format!("{:?}", Transmission::<Echo>::default()),
-        "Transmission { payloads: [], split: [] }"
+        "Transmission { payloads: [], split: At([]) }"
     );
 }
 

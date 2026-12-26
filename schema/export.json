@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/export.json",
-  "title": "base-conformance export, version 1",
+  "title": "base-conformance export, version 2",
   "description": "A conformance suite's cases, generated from its Rust values. A suite's own frames, handshakes and patterns are described by the suite.",
   "type": "object",
   "required": ["schema", "version", "suite", "case_count", "fallback_count", "cases"],
   "additionalProperties": false,
   "properties": {
     "schema": { "const": "base-conformance/export" },
-    "version": { "const": 1 },
+    "version": { "const": 2 },
     "suite": { "type": "string", "description": "The suite's name, such as `websocket`." },
     "case_count": { "type": "integer", "minimum": 0 },
     "fallback_count": { "type": "integer", "minimum": 0, "description": "How many cases are written as functions over the session, and appear with their metadata only." },
@@ -93,7 +93,13 @@
           "properties": {
             "step": { "const": "send" },
             "payloads": { "type": "array", "items": { "$ref": "#/$defs/payload" } },
-            "split": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "The offsets at which the encoded bytes are written separately." }
+            "split": {
+              "description": "Where the encoded bytes are split into separate writes: at the offsets given, none being one write, or every given number of bytes, the last piece holding what remains.",
+              "oneOf": [
+                { "type": "object", "required": ["at"], "additionalProperties": false, "properties": { "at": { "type": "array", "items": { "type": "integer", "minimum": 1 } } } },
+                { "type": "object", "required": ["every"], "additionalProperties": false, "properties": { "every": { "type": "integer", "minimum": 1 } } }
+              ]
+            }
           }
         },
         {

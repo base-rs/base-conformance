@@ -1,6 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+use super::pieces::Pieces;
 use super::{Codec, ServerTarget, WireProtocol, failure};
 use crate::counted::Counted;
 use crate::{
@@ -311,9 +312,8 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
                 Payload::Bytes(raw) => bytes.extend_from_slice(raw),
             }
         }
-        let pieces = pieces(bytes.len(), &transmission.split).map_err(SendError::Encoding)?;
-        for (start, end) in pieces {
-            self.write(&bytes[start..end], transcript)
+        for piece in Pieces::new(&bytes, &transmission.split).map_err(SendError::Encoding)? {
+            self.write(piece, transcript)
                 .map_err(SendError::Transport)?;
         }
         Ok(())
@@ -400,26 +400,6 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
     fn elapsed(&self) -> Option<Duration> {
         Some(self.start.elapsed())
     }
-}
-
-/// Splits `size` bytes at `offsets` into the ranges written separately.
-fn pieces(size: usize, offsets: &[usize]) -> Result<Vec<(usize, usize)>, Reason> {
-    let mut pieces = Vec::with_capacity(offsets.len() + 1);
-    let mut start = 0;
-    for &offset in offsets {
-        if offset >= size {
-            return Err(Reason::new("split")
-                .with_expected(format!(
-                    "offsets within the {} encoded",
-                    Counted(size, "byte", "bytes")
-                ))
-                .with_observed(format!("{offsets:?}")));
-        }
-        pieces.push((start, offset));
-        start = offset;
-    }
-    pieces.push((start, size));
-    Ok(pieces)
 }
 
 /// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `limit`, without end if it is too long for the clock to reach, and configures the accepted stream with the protocol's `timeout`.
