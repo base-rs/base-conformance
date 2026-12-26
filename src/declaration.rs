@@ -130,7 +130,7 @@ impl<F: Feature> Declaration<F> {
         )
     }
 
-    /// Checks the listed verdicts, the implementation's expectations as a `role`, against the suite's `cases` of that role, as [`check`](Self::check) does, saying when an entry names only a case of the other role. Whether each listed case applies to the implementation is checked only when the features are `declared` for that role, as they are for the role a run tests.
+    /// Checks the listed verdicts, the implementation's expectations as a `role`, against the suite's built `cases` of that role, as [`check`](Self::check) does with the cases it builds, saying when an entry names only a case of the other role. Whether each listed case applies to the implementation is checked only when the features are `declared` for that role, as they are for the role a run tests.
     #[cfg(feature = "runner")]
     pub(crate) fn check_cases<P: Protocol<Feature = F>>(
         &self,

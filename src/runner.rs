@@ -13,7 +13,7 @@
 //!
 //! Its commands:
 //!
-//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`, by role; every run checks both roles' entries, and whether the target role's cases apply to the features declared to the run. A case is named by its role and identifier, so a server case and a client case may share an identifier, and `--case NAME` names a case of the target's role. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript, in a directory per role. It prints a summary by verdict, and fails when any verdict is not the one expected.
+//! - `run` runs every case of the target's role over the network, against a server at `--server ADDRESS`, or a client started by the command after `--`, once per case with the case's URL as its last argument, as h2specd runs clients. The peer waits for the client to connect for `--client-connect-time-limit SECONDS`, 10 s by default, or until it finishes. A client may run as long as the peer takes over its case, and for `--client-time-limit SECONDS` after, the protocol's timeout by default; then it is stopped with every process it started, as it is when it finishes. A runner interrupted by Ctrl-C does not stop the client, which runs in a process group of its own. The implementation declares its features with `--feature` and lists the verdicts other than a pass it expects in a file given by `--expect`, by role; every run checks both roles' entries, and whether the target role's listed cases apply to the features declared to the run. A case is named by its role and identifier, so a server case and a client case may share an identifier, and `--case NAME` names a case of the target's role. It writes a JSON Lines report, whose records [`SCHEMA`] describes, one record per case after a first record that states the target, the declared features and whether the run was filtered by `--case`, in which case the report is partial and not evidence. It can write JUnit XML, as h2spec does, and keep each case's transcript, in a directory per role. It prints a summary by verdict, and fails when any verdict is not the one expected.
 //! - `list` prints the suite's cases with their references, steps and accepted alternatives, without running them.
 //! - `export` writes the cases in the language-independent form of [`export`](crate::export).
 //! - `compare UPSTREAM REPORT UPSTREAM_REPORT` reads upstream's report with the suite's reader for it and lists every case on which the two disagree, mapping cases by origin.
@@ -252,15 +252,15 @@ where
                 declaration = listing;
             }
         }
-        if let Some(first) = problems.pop() {
-            return Err(match problems.pop() {
-                None => first,
-                Some(second) => {
-                    Reason::new("the implementation's expectations do not match the suite")
-                        .with_nested(second)
-                        .with_nested(first)
-                }
-            });
+        match problems.len() {
+            0 => {}
+            1 => return Err(problems.remove(0)),
+            _ => {
+                return Err(problems.into_iter().fold(
+                    Reason::new("the implementation's expectations do not match the suite"),
+                    Reason::with_nested,
+                ));
+            }
         }
         // A case is named by its role and identifier, and a run names the cases of its target's role.
         for name in &configuration.cases {

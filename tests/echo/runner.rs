@@ -1273,6 +1273,25 @@ fn names_a_case_by_its_role_and_identifier() {
         ],
     );
     assert_eq!(result, Ok(true), "{summary}");
+    // The target role's entries are.
+    assert_eq!(
+        execute_with(
+            &runner,
+            &[
+                "run",
+                "--server",
+                &address,
+                "--expect",
+                &expectations,
+                "--report",
+                &report,
+            ],
+        )
+        .0
+        .unwrap_err()
+        .to_string(),
+        "the implementation's server expectations do not match the suite's server cases\n  `upper_case` names a case that does not apply to the implementation\n    needs upper, which the implementation does not declare"
+    );
     // Each role's transcript is kept apart.
     for (role, records) in [("server", &server), ("client", &client)] {
         let kept = files
