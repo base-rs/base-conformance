@@ -11,11 +11,11 @@
 //! - the implementation's [`Declaration`] of its optional features and expected verdicts, and strict grading against it;
 //! - [`expand_cases!`], the macro machinery that expands a suite's case list into named `#[test]` functions, whether written by hand or generated from a vendored corpus as [`CorpusFile`]s.
 //!
-//! The optional features add the rest: `network`, the test peer's wire driver, which runs a case against a server under test named by its URL, or gives a client under test a URL of its own, over sockets; `tls`, which carries the driver over rustls with the caller's configuration; `export`, which writes a suite's cases as JSON with a versioned schema; and `runner`, the runner as a library, from which each wire suite builds its own binary, with JSON Lines and JUnit reports, `list`, `export`, and the comparison with an upstream's report. `network`, `export` and `runner` are each a module of that name, to which `tls` adds TLS in `network`; `tls` includes `network`, and `runner` includes `network` and `export`.
+//! The optional features add the rest: `network`, the test peer's wire driver, which runs a case against a server under test named by its URL, or gives a client under test a URL of its own, over sockets; `tls`, which carries the driver over rustls with the caller's configuration; `export`, which writes a suite's cases as JSON with a versioned schema; and `runner`, the runner as a library, from which each wire suite builds its own binary, with JSON Lines and JUnit reports, `list`, `export`, and the comparison with an upstream's report. `network`, `export` and `runner` are each a module of that name, to which `tls` adds TLS in `network` and `runner`; `tls` includes `network`, and `runner` includes `network` and `export`.
 //!
 //! # Writing a suite
 //!
-//! A suite's [`Protocol`] gives the model its vocabulary: the frames the test peer sends, the observations it reads, the patterns that judge them, the handshake that opens a connection, and the optional features an implementation may declare. The [`guide`] defines `Lines`, a protocol whose server echoes each line it is sent. With it, a case is data, and a case list expands into the cases or, for an implementation's tests, into a `#[test]` per case:
+//! A suite's [`Protocol`] gives the model its vocabulary: the frames the test peer sends, the observations it reads, the patterns that judge them, the handshake that opens a connection, and the optional features an implementation may declare. The [`guide`] defines `Lines`, a protocol whose server echoes each line it is sent, with `Line`, the pattern that judges a line. With it, a case is data, and a case list expands into the cases or, for an implementation's tests, into a `#[test]` per case:
 //!
 //! ```
 //! # use base_conformance::*;
@@ -95,9 +95,9 @@
 //! assert_eq!(cases[0].identifier(), "echoes_a_line");
 //! ```
 //!
-//! The [`guide`], Writing a Suite, goes on to case lists and test macros, grading, the wire driver, export, the runner and vendored corpora. The crate's own self-tests, in `tests/echo` in [its repository](https://github.com/base-rs/base-conformance), define the same echo protocol and a suite for it.
+//! The [`guide`], Writing a Suite, goes on to case lists and test macros, grading, the wire driver, export, the runner and vendored corpora. The crate's own self-tests, in `tests/echo` in [its repository](https://github.com/base-rs/base-conformance), define a richer echo protocol, `Echo`, and a suite for it.
 //!
-//! Suites live with their protocols, each in its implementation's workspace; the first, for WebSocket, is being written in base-http. The [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md) records the design and how it was decided.
+//! Suites live with their protocols, each in its implementation's workspace; such as a WebSocket suite in base-http. The [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md) records the design and how it was decided.
 #![forbid(unsafe_code)]
 
 mod alternative;

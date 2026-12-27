@@ -1,6 +1,6 @@
 # Repository Guidance
 
-Read `readme.md` and `context/writing-a-suite.md` for the scaffolding's status and how a suite is built on it. Before planning or changing behavior, discover and read applicable `design/*.md`, starting with `design/proposal.md`, the accepted design. Use `base-design-review` to assess plans and changes, and `base-design-author` when user requirements are introduced, changed, or removed. Review design compliance before opening or updating a pull request.
+Read `readme.md` and `context/writing-a-suite.md` for what the crates contain and how a suite is built on them. Before planning or changing behavior, discover and read applicable `design/*.md`, starting with `design/proposal.md`, the accepted design. Use `base-design-review` to assess plans and changes, and `base-design-author` when user requirements are introduced, changed, or removed. Review design compliance before opening or updating a pull request.
 
 Install shared guidance with `cargo bake agent:context:install`; discover it with `cargo bake agent:context:list` and `cargo bake agent:context:show`.
 
