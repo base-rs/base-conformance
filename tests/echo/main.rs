@@ -15,6 +15,8 @@ mod in_process;
 mod interpreter;
 mod protocol;
 #[cfg(feature = "runner")]
+mod routed;
+#[cfg(feature = "runner")]
 mod runner;
 mod suite;
 #[cfg(feature = "network")]

@@ -15,8 +15,30 @@ pub(super) enum Target {
         url: ServerUrl,
         addresses: Vec<SocketAddr>,
     },
-    /// The client this command starts, once per case, with the case's URL appended.
-    Client(Vec<String>),
+    /// A client under test: the one `command` starts, once per case, with the case's URL appended, or one the suite routes to its cases itself, when the run is `routed`.
+    Client {
+        command: Vec<String>,
+        routed: Option<Routed>,
+    },
+}
+
+impl Target {
+    /// How the client under test connects to the suite that routes it, if it does.
+    pub(super) fn routed(&self) -> Option<&Routed> {
+        match self {
+            Self::Server { .. } => None,
+            Self::Client { routed, .. } => routed.as_ref(),
+        }
+    }
+}
+
+/// How a client the suite routes to its cases connects to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Routed {
+    /// The URL of the suite's listener: a scheme of the protocol's, and the authority the suite gives, to which it adds its routes' paths, such as `ws://localhost:9001`.
+    pub(super) url: String,
+    /// How the suite routes, such as `native` or `autobahn`.
+    pub(super) routing: String,
 }
 
 /// The `run` command's configuration, from its arguments.
@@ -55,6 +77,13 @@ pub(super) const USAGE: &str = "run (--server URL [--server-name NAME] [--trust-
 #[cfg(not(feature = "tls"))]
 pub(super) const USAGE: &str = "run (--server URL | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS]";
 
+/// The usage of a run of clients the suite routes itself.
+#[cfg(feature = "tls")]
+pub(super) const ROUTED_USAGE: &str = "[--tls --certificate FILE --key FILE] [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-connect-time-limit SECONDS] [--alpn PROTOCOL]...";
+/// The usage of a run of clients the suite routes itself.
+#[cfg(not(feature = "tls"))]
+pub(super) const ROUTED_USAGE: &str = "[--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-connect-time-limit SECONDS]";
+
 /// The options that may be given more than once, each time adding a value.
 const REPEATED: [&str; 3] = ["--feature", "--case", "--alpn"];
 
@@ -82,11 +111,17 @@ fn server(value: &str, schemes: &[Scheme]) -> Result<Target, Reason> {
 }
 
 impl Configuration {
-    /// Parses the `run` command's arguments, for a protocol whose servers are named by URLs of `schemes`.
+    /// Parses the `run` command's arguments, for a protocol whose servers are named by URLs of `schemes`, or, when `routed` gives the authority of the suite's listener and how it routes, the arguments of a run of clients the suite routes itself, which name no target.
     pub(super) fn parse(
         arguments: impl IntoIterator<Item = String>,
         schemes: &[Scheme],
+        routed: Option<(&str, &str)>,
     ) -> Result<Self, Reason> {
+        let usage = if routed.is_some() {
+            ROUTED_USAGE
+        } else {
+            USAGE
+        };
         let mut arguments = arguments.into_iter();
         let mut options = Vec::new();
         let mut command = None;
@@ -117,13 +152,16 @@ impl Configuration {
                 options.push((name, value));
             } else {
                 return Err(
-                    Reason::new(format!("unexpected argument `{argument}`")).with_expected(USAGE)
+                    Reason::new(format!("unexpected argument `{argument}`")).with_expected(usage)
                 );
             }
         }
         let mut server = None;
         let mut configuration = Self {
-            target: Target::Client(Vec::new()),
+            target: Target::Client {
+                command: Vec::new(),
+                routed: None,
+            },
             features: Vec::new(),
             expectations: None,
             report: PathBuf::from("conformance.jsonl"),
@@ -171,19 +209,55 @@ impl Configuration {
                 "--alpn" => configuration.alpn.push(value),
                 _ => {
                     return Err(
-                        Reason::new(format!("unknown option `{name}`")).with_expected(USAGE)
+                        Reason::new(format!("unknown option `{name}`")).with_expected(usage)
                     );
                 }
             }
         }
-        configuration.target = match (server, command) {
-            (Some(_), None) if tls => {
+        configuration.target = match (routed, server, command) {
+            (Some((authority, routing)), None, None) => {
+                // The client is not started by the runner, so nothing stops it.
+                if configuration.client_time_limit.is_some() {
+                    return Err(Reason::new("`--client-time-limit`")
+                        .with_expected("a client the runner starts, with `-- COMMAND...`"));
+                }
+                let scheme = schemes
+                    .iter()
+                    .find(|scheme| scheme.tls == tls)
+                    .ok_or_else(|| {
+                        Reason::new(if tls {
+                            "`--tls`"
+                        } else {
+                            "a client without TLS"
+                        })
+                        .with_expected(format!(
+                            "a protocol with a scheme for it, of {:?}",
+                            schemes.iter().map(|scheme| scheme.name).collect::<Vec<_>>()
+                        ))
+                    })?;
+                Target::Client {
+                    command: Vec::new(),
+                    routed: Some(Routed {
+                        url: format!("{}://{authority}", scheme.name),
+                        routing: routing.to_owned(),
+                    }),
+                }
+            }
+            (Some(_), _, _) => {
+                return Err(Reason::new("the target").with_expected(
+                    "none, as the suite routes the client under test, which connects to it",
+                ));
+            }
+            (None, Some(_), None) if tls => {
                 return Err(Reason::new("`--tls` with `--server`").with_expected(
                     "the server's URL alone, whose scheme says whether it speaks TLS",
                 ));
             }
-            (Some(server), None) => server,
-            (None, Some(command)) if !command.is_empty() => Target::Client(command),
+            (None, Some(server), None) => server,
+            (None, None, Some(command)) if !command.is_empty() => Target::Client {
+                command,
+                routed: None,
+            },
             _ => {
                 return Err(Reason::new("the target").with_expected(
                     "either `--server URL`, a server under test, or `-- COMMAND...`, a client under test",
@@ -194,5 +268,41 @@ impl Configuration {
             configuration.tls = url.scheme().tls;
         }
         Ok(configuration)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Configuration;
+    use crate::network::Scheme;
+
+    #[test]
+    fn refuses_a_routed_client_without_a_scheme_for_it() {
+        let schemes = [Scheme {
+            name: "plain",
+            port: 1,
+            tls: false,
+        }];
+        let reason = Configuration::parse(
+            ["--tls".to_owned()],
+            &schemes,
+            Some(("localhost:1", "native")),
+        )
+        .unwrap_err();
+        assert_eq!(
+            reason.to_string(),
+            "`--tls`: expected a protocol with a scheme for it, of [\"plain\"]"
+        );
+        let schemes = [Scheme {
+            name: "secure",
+            port: 1,
+            tls: true,
+        }];
+        let reason =
+            Configuration::parse([], &schemes, Some(("localhost:1", "native"))).unwrap_err();
+        assert_eq!(
+            reason.to_string(),
+            "a client without TLS: expected a protocol with a scheme for it, of [\"secure\"]"
+        );
     }
 }

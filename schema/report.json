@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/report.json",
-  "title": "base-conformance runner report record, version 2",
+  "title": "base-conformance runner report record, version 3",
   "description": "One line of a suite runner's JSON Lines report: the first line is the run's record, and each later line is one case's record.",
   "oneOf": [
     { "$ref": "#/$defs/run" },
@@ -14,7 +14,7 @@
       "additionalProperties": false,
       "properties": {
         "record": { "const": "run" },
-        "version": { "const": 2 },
+        "version": { "const": 3 },
         "suite": { "type": "string", "description": "The suite's name, such as `websocket`." },
         "target": {
           "oneOf": [
@@ -35,6 +35,16 @@
               "properties": {
                 "role": { "const": "client" },
                 "command": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The command started once per case, with the case's URL appended." }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["role", "url", "routing"],
+              "additionalProperties": false,
+              "properties": {
+                "role": { "const": "client" },
+                "url": { "type": "string", "description": "The URL of the suite's listener, to which the client under test connects for each case: a scheme of the protocol's, which says whether it speaks TLS, and the listener's authority, to which the suite adds its routes' paths, such as `ws://localhost:9001`." },
+                "routing": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "How the suite routes the client under test to its cases, such as `native` or `autobahn`, as the suite names it." }
               }
             }
           ]
