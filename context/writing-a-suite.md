@@ -185,7 +185,7 @@ assert!(declaration.grade("answers_late", &Verdict::Pass).is_err());
 
 ## Running over the wire
 
-With the `network` feature, a wire suite implements `WireProtocol`, giving the schemes of its servers' URLs, its codec for a connection to a server, made from the server's `ServerUrl`, and for one from a client, and the URL a client under test is given, and its runner functions run cases over real sockets. The server's codec sends the URL's `authority()` and `request_target()` where the protocol sends them, such as an opening handshake's `Host` field and request line, so that a case's frames need not know them. `ServerCase::run` runs a case against a server on the calling thread, given by its address, which is named by the address under the protocol's first scheme without TLS, or with it over TLS, or else its first scheme, which fails the case as its TLS is not the target's, and requested at `/`, or by a `ServerTarget` with its URL; `ClientCase` binds a loopback listener for the case, gives the client its URL, and judges what the client reports. With the `tls` feature, both carry rustls configurations the caller supplies, with its cryptographic provider.
+With the `network` feature, a wire suite implements `WireProtocol`, giving the schemes of its servers' URLs, its codec for a connection to a server, made from the server's `ServerUrl`, and for one from a client, and the URL a client under test is given, and its runner functions run cases over real sockets. The server's codec sends the URL's `authority()` and `request_target()` where the protocol sends them, such as an opening handshake's `Host` field and request line, so that a case's frames need not know them. `ServerCase::run` runs a case against a server on the calling thread, given by its address, which is named by the address under the protocol's first scheme without TLS, or with it over TLS, or else its first scheme, which fails the case as its TLS is not the target's, and requested at `/`, or by a `ServerTarget` with its URL; `ClientCase` binds a loopback listener for the case, gives the client its URL, and judges what the client reports. With the `runner` feature as well, `ClientCase::on` runs a client case on a `Connection` the suite accepted, decoding first what the suite read from it to route it. With the `tls` feature, both carry rustls configurations the caller supplies, with its cryptographic provider.
 
 ```text
 fn run_server(case: ServerCase<Lines>) -> Completed<Lines> {
@@ -196,7 +196,24 @@ fn run_server(case: ServerCase<Lines>) -> Completed<Lines> {
 
 ## Export and the runner
 
-With the `export` feature, `export::Export` writes a suite's cases as JSON with the versioned schema in `schema/export.json`, each frame with the bytes the suite's reference `Encoder` makes of it, for implementations in other languages or a Lean model; `server_url` records the URL of the server the server cases' frames are encoded for, as the runner's `export` encodes them for `localhost` under the protocol's first scheme. With the `runner` feature, a suite builds its own binary on `runner::Runner`, as Autobahn and h2spec are each one tool for their protocol: `run` against a server's URL or a client command, `list`, `export`, and `compare` with an upstream's report by origin.
+With the `export` feature, `export::Export` writes a suite's cases as JSON with the versioned schema in `schema/export.json`, each frame with the bytes the suite's reference `Encoder` makes of it, for implementations in other languages or a Lean model; `server_url` records the URL of the server the server cases' frames are encoded for, as the runner's `export` encodes them for `localhost` under the protocol's first scheme. With the `runner` feature, a suite builds its own binary on `runner::Runner`, as Autobahn and h2spec are each one tool for their protocol: `run` against a server's URL or a client command, `list`, `export`, and `compare` with an upstream's report by origin. A suite whose client under test connects to one listener for each case, as Autobahn's `fuzzingserver` drives one, routes it itself with `Runner::clients`, given `run`'s options but the target, the listener's authority and the routing's name, and drives the `ClientRun` it gives. It accepts each connection, reads the request it routes by with the connection's `read_until`, and either answers it itself by the case's `CaseState`, 404 for a case not offered and 409 for one that has run, or runs the case on it with `ClientRun::run`; `finish` ends the run, failing each case not run, and the binary exits with `runner::exit_code`. An error from reading, writing or accepting ends only that connection, so the suite logs it and accepts the next; only `Ok(None)` from `accept`, once the client has stopped connecting for `--client-connect-time-limit`, ends the wait, and only errors from `run` and `finish` end the run.
+
+```text
+let mut run = runner.clients(arguments, "localhost:9001", "native")?;
+let listener = TcpListener::bind("localhost:9001")?;
+while let Some(connection) = run.accept(&listener).transpose() {
+    let Ok(mut connection) = connection.inspect_err(log) else { continue };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    if connection.read_until(has_head, 8192, deadline).inspect_err(log).is_err() {
+        continue;
+    }
+    match route(connection.read()) {
+        Route::Case(id) if run.state(&id) == CaseState::Pending => run.run(&id, connection)?,
+        other => { let _ = connection.write_all(&reply(&run, other), deadline).inspect_err(log); }
+    }
+}
+let success = run.finish(&mut std::io::stdout())?;
+```
 
 ```text
 fn main() -> std::process::ExitCode {

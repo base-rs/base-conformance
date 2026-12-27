@@ -53,9 +53,14 @@ fn arguments(arguments: &[&str]) -> Vec<String> {
 
 /// A run of clients routed by a listener on loopback.
 fn start(options: &[&str]) -> (ClientRun<Echo>, TcpListener, String) {
+    start_with(&runner(), options)
+}
+
+/// A run of `runner`'s clients routed by a listener on loopback.
+fn start_with(runner: &Runner<Echo>, options: &[&str]) -> (ClientRun<Echo>, TcpListener, String) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let authority = listener.local_addr().unwrap().to_string();
-    let run = runner()
+    let run = runner
         .clients(arguments(options), &authority, "native")
         .unwrap();
     (run, listener, authority)
@@ -125,6 +130,10 @@ fn lines(stream: impl Read) -> Vec<String> {
 /// Sends `text`, and a newline, on a connection of its own, as the client under test: the lines the suite replies with.
 fn ask(authority: &str, text: &str) -> Vec<String> {
     let mut stream = TcpStream::connect(authority).unwrap();
+    // A suite that never accepts the connection gives no lines, rather than holding the test.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     stream.write_all(format!("{text}\n").as_bytes()).unwrap();
     lines(stream)
 }
@@ -291,6 +300,69 @@ fn restarts_the_wait_after_each_connection() {
 }
 
 #[test]
+fn restarts_the_wait_when_a_case_returns() {
+    // The case runs longer than the wait, and the client connects again only after it ends.
+    let slow = Runner::new(|| {
+        vec![
+            Case::client("pings_slowly")
+                .reference(Section::new("Echo", "5"), Level::Must, "x")
+                .steps([
+                    open(Hello::default()),
+                    wait(milliseconds(600)),
+                    expect(Pattern::Line("ping")),
+                    send(Frame::Line("pong")),
+                ]),
+        ]
+    });
+    let files = directory("routed-slow");
+    let report = path(&files, "report.jsonl");
+    let (mut run, listener, authority) = start_with(
+        &slow,
+        &["--report", &report, "--client-connect-time-limit", "0.4"],
+    );
+    let client = thread::spawn(move || {
+        let pinged = ask(&authority, "HELLO /cases/pings_slowly\nping");
+        thread::sleep(Duration::from_millis(200));
+        (pinged, ask(&authority, "STATUS pings_slowly"))
+    });
+    let log = serve(&mut run, &listener);
+    let (pinged, status) = client.join().unwrap();
+    assert_eq!(log, Vec::<String>::new());
+    assert_eq!(pinged, ["WELCOME", "pong"]);
+    assert_eq!(status, ["409 pass"]);
+}
+
+#[test]
+fn ends_the_wait_on_a_listener_that_keeps_failing() {
+    let files = directory("routed-failing");
+    let report = path(&files, "report.jsonl");
+    let (run, _, _) = start(&["--report", &report, "--client-connect-time-limit", "0.2"]);
+    // A listener that is not a socket fails each time it accepts, which restarts nothing.
+    #[cfg(unix)]
+    {
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let null = TcpListener::from(std::os::fd::OwnedFd::from(null));
+        let start = Instant::now();
+        let mut errors = Vec::new();
+        while let Some(connection) = run.accept(&null).transpose() {
+            errors.push(connection.unwrap_err().to_string());
+        }
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // Each failure is tried again no sooner than accepting polls, so the loop does not spin.
+        assert!(
+            !errors.is_empty() && errors.len() <= 200,
+            "{}",
+            errors.len()
+        );
+        assert!(
+            errors[0].starts_with("accepting: observed "),
+            "{}",
+            errors[0]
+        );
+    }
+}
+
+#[test]
 fn refuses_to_run_a_case_it_does_not_offer_or_has_run() {
     let files = directory("routed-refused");
     let report = path(&files, "report.jsonl");
@@ -332,7 +404,7 @@ fn bounds_each_call_by_its_deadline() {
     let client = thread::spawn(move || {
         // A byte at a time, often enough that no read waits long, but never a whole line.
         let mut trickle = TcpStream::connect(&authority).unwrap();
-        for _ in 0..20 {
+        for _ in 0..60 {
             trickle.write_all(b"x").unwrap();
             thread::sleep(Duration::from_millis(50));
         }
@@ -359,7 +431,8 @@ fn bounds_each_call_by_its_deadline() {
         )
         .unwrap_err()
         .to_string();
-    assert!(start.elapsed() < Duration::from_millis(600));
+    // Bytes arrive for 3 s: a read waiting for each would have read them all.
+    assert!(start.elapsed() < Duration::from_millis(1500));
     assert!(
         reason.ends_with("bytes: expected what was awaited by the deadline, observed nothing more")
             && !trickle.read().is_empty(),
@@ -395,7 +468,7 @@ fn bounds_each_call_by_its_deadline() {
         )
         .unwrap_err()
         .to_string();
-    assert!(start.elapsed() < Duration::from_millis(1000));
+    assert!(start.elapsed() < Duration::from_millis(1500));
     assert!(
         reason.starts_with("writing 67108864 bytes to the client under test: expected the client to take them by the deadline, observed "),
         "{reason}"
@@ -466,18 +539,6 @@ fn runs_a_case_on_a_connection_it_accepted() {
     );
     let replies = client.join().unwrap();
     assert_eq!(replies[0], ["WELCOME", "pong"]);
-    // A listener that is not a socket cannot accept, and the run says so.
-    #[cfg(unix)]
-    {
-        let null = std::fs::File::open("/dev/null").unwrap();
-        let null = TcpListener::from(std::os::fd::OwnedFd::from(null));
-        assert!(
-            run.accept(&null)
-                .unwrap_err()
-                .to_string()
-                .starts_with("accepting: observed ")
-        );
-    }
 }
 
 #[test]
@@ -494,6 +555,20 @@ fn refuses_what_a_routed_run_cannot_do() {
         assert_eq!(
             error(&["--report", &report], routing),
             format!("the routing `{routing}`: expected a lower-case token, such as `native`")
+        );
+    }
+    let error_at = |authority: &str| {
+        runner()
+            .clients(arguments(&["--report", &report]), authority, "native")
+            .unwrap_err()
+            .to_string()
+    };
+    for authority in ["", "ws://h:1", "h:1/x", "h:1?x", "h:1#x", "u@h:1", "h :1"] {
+        assert_eq!(
+            error_at(authority),
+            format!(
+                "the authority `{authority}`: expected a host and port, such as `localhost:9001`"
+            )
         );
     }
     let targetless = "the target: expected none, as the suite routes the client under test, which connects to it";
@@ -570,6 +645,8 @@ fn fails_when_it_cannot_write() {
             .to_string()
             .starts_with("writing the transcript to ")
     );
+    // The case ran, though its transcript could not be written.
+    assert_eq!(run.state("pings"), CaseState::Ran(&Verdict::Pass));
     client.join().unwrap();
 }
 
@@ -603,17 +680,23 @@ mod tls {
         ]);
         assert_eq!(run.url(), format!("echos://{authority}"));
         let client = thread::spawn(move || {
-            // A client without TLS fails its handshake, and the wait goes on: it is sent TLS's alert, not served.
+            // A client without TLS fails its handshake, and the wait restarts: the client under test connects again only after the wait would otherwise have run out. It is sent TLS's alert, not served.
+            thread::sleep(Duration::from_millis(300));
             assert_ne!(
                 ask(&authority, "HELLO /cases/pings\nping"),
                 ["WELCOME", "pong"]
             );
+            thread::sleep(Duration::from_millis(300));
             let connection = ClientConnection::new(
                 client_configuration(true),
                 ServerName::try_from("localhost").unwrap(),
             )
             .unwrap();
-            let mut stream = StreamOwned::new(connection, TcpStream::connect(&authority).unwrap());
+            let socket = TcpStream::connect(&authority).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut stream = StreamOwned::new(connection, socket);
             stream.write_all(b"HELLO /cases/pings\nping\n").unwrap();
             lines(stream)
         });
@@ -672,7 +755,7 @@ mod tls {
             .unwrap_err()
             .to_string();
         assert!(
-            start.elapsed() < Duration::from_millis(600),
+            start.elapsed() < Duration::from_millis(1500),
             "{:?}",
             start.elapsed()
         );

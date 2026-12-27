@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema/report.json",
-  "title": "base-conformance runner report record, version 2",
+  "title": "base-conformance runner report record, version 3",
   "description": "One line of a suite runner's JSON Lines report: the first line is the run's record, and each later line is one case's record.",
   "oneOf": [
     { "$ref": "#/$defs/run" },

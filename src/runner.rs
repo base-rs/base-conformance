@@ -258,7 +258,7 @@ where
     ///
     /// # Errors
     ///
-    /// When the arguments are not those of such a run, the expectations do not match the suite, `routing` is not a lower-case token, or the report cannot be written.
+    /// When the arguments are not those of such a run, the expectations do not match the suite, `routing` is not a lower-case token, `authority` is not an authority alone, or the report cannot be written.
     pub fn clients(
         &self,
         arguments: impl IntoIterator<Item = String>,
@@ -275,6 +275,15 @@ where
         if !token {
             return Err(Reason::new(format!("the routing `{routing}`"))
                 .with_expected("a lower-case token, such as `native`"));
+        }
+        // The authority is the URL's, to which the suite adds its routes' paths.
+        if authority.is_empty()
+            || authority.contains(|character: char| {
+                matches!(character, '/' | '?' | '#' | '@') || character.is_whitespace()
+            })
+        {
+            return Err(Reason::new(format!("the authority `{authority}`"))
+                .with_expected("a host and port, such as `localhost:9001`"));
         }
         let configuration =
             Configuration::parse(arguments, P::SCHEMES, Some((authority, routing)))?;
@@ -519,6 +528,8 @@ fn judge<P: Protocol>(
     });
     result.duration = Some(start.elapsed());
     result.unexpected = declaration.grade(&identifier, &outcome.verdict).err();
+    // The verdict is kept before the transcript is written, so that a case whose transcript cannot be written still shows as run.
+    result.verdict = Some(outcome.verdict);
     // The transcript is kept for the JUnit report only when it shows a failure.
     let kept = configuration.junit.is_some() && result.unexpected.is_some();
     if configuration.transcripts.is_some() || kept {
@@ -536,7 +547,6 @@ fn judge<P: Protocol>(
         }
         result.transcript = kept.then_some(transcript);
     }
-    result.verdict = Some(outcome.verdict);
     Ok(())
 }
 

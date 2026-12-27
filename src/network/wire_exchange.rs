@@ -34,7 +34,7 @@ const TLS: &str = "TLS, given by `ServerTarget::tls`";
 const TLS: &str = "TLS, by a peer built with the `tls` feature";
 
 /// How long the peer sleeps between attempts to accept the client under test.
-const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
+pub(super) const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
 
 /// How long the peer waits, while writing, for the implementation to send something when the socket takes nothing more, before it tries the write again.
 pub(super) const TURN: Duration = Duration::from_millis(1);

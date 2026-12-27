@@ -2,7 +2,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::failure;
-use super::wire_exchange::{Accepted, TURN, Transport, accept, blocked, unblocked};
+use super::wire_exchange::{
+    ACCEPT_INTERVAL, Accepted, TURN, Transport, accept, blocked, unblocked,
+};
 use crate::Reason;
 use crate::counted::Counted;
 use std::net::{Shutdown, TcpListener};
@@ -18,7 +20,7 @@ const READ_SIZE: usize = 16 * 1024;
 
 /// A connection the peer has accepted from a client under test, over TLS when the listener's run speaks it, with what has been read from it so far.
 ///
-/// A suite that routes a long-lived client under test, accepting its connections with [`ClientRun::accept`](crate::runner::ClientRun::accept), reads the request it routes by with [`read_until`](Self::read_until), and either answers it itself, with [`write_all`](Self::write_all) and [`close`](Self::close), or runs a case on it with [`ClientRun::run`](crate::runner::ClientRun::run), which decodes what was read first. Each call gives a deadline for the whole call, however the client sends or takes its bytes. An error from either ends only the connection, as the client's mistake, so the suite logs it and accepts the next.
+/// A suite that routes a long-lived client under test, accepting its connections with [`ClientRun::accept`](crate::runner::ClientRun::accept), reads the request it routes by with [`read_until`](Self::read_until), and either answers it itself, with [`write_all`](Self::write_all) and [`close`](Self::close), or runs a case on it with [`ClientRun::run`](crate::runner::ClientRun::run), which decodes what was read first. Each read and write gives a deadline for the whole call, however the client sends or takes its bytes, and closing waits on nothing. An error from either ends only the connection, as the client's mistake, so the suite logs it and accepts the next.
 pub struct Connection {
     pub(super) stream: Box<dyn Transport>,
     /// What has been read, in the order it arrived.
@@ -74,7 +76,7 @@ impl Drop for Restart {
 }
 
 impl Connection {
-    /// Accepts the next connection on `listener`, which it sets not to block, so that it can stop waiting at `deadline`, if any, completing TLS's handshake over it with `tls`: `None` when nothing connects in time. The socket's reads and writes, and TLS's handshake, wait no longer than `timeout`, the protocol's, outside a call that gives its own deadline. The connection restarts the run's wait with `restart` when it ends, and so at once when accepting fails.
+    /// Accepts the next connection on `listener`, which it sets not to block, so that it can stop waiting at `deadline`, if any, completing TLS's handshake over it with `tls`: `None` when nothing connects in time. TLS's handshake, and each of the socket's reads outside a call that gives its own deadline, wait no longer than `timeout`, the protocol's. A connection restarts the run's wait with `restart` when it ends, and so at once when its TLS handshake fails; a listener that fails restarts nothing, and is tried again no sooner than accepting polls, so that a listener that keeps failing ends the wait at `deadline` as an idle one does.
     pub(crate) fn accept(
         listener: &TcpListener,
         #[cfg(feature = "tls")] tls: Option<&TlsServer>,
@@ -85,11 +87,19 @@ impl Connection {
         let accepted = listener
             .set_nonblocking(true)
             .map_err(failure("listening for the client under test"))
-            .and_then(|()| accept(listener, &AtomicBool::new(false), deadline, timeout))?;
-        let Accepted::Stream(stream) = accepted else {
-            // Nothing connected, so nothing restarts the wait.
-            restart.0 = None;
-            return Ok(None);
+            .and_then(|()| accept(listener, &AtomicBool::new(false), deadline, timeout));
+        let stream = match accepted {
+            Ok(Accepted::Stream(stream)) => stream,
+            missed => {
+                // Nothing connected, so nothing restarts the wait.
+                restart.0 = None;
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Ok(None);
+                }
+                let reason = missed.err();
+                std::thread::sleep(ACCEPT_INTERVAL);
+                return reason.map_or(Ok(None), Err);
+            }
         };
         let accepted = Instant::now();
         #[cfg(feature = "tls")]
