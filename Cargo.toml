@@ -7,7 +7,7 @@ license = "MIT"
 description = "Shared case model, interpreter, wire driver and runner for conformance suites of protocol implementations"
 repository = "https://github.com/base-rs/base-conformance"
 readme = "readme.md"
-keywords = ["conformance", "testing", "protocol", "websocket", "http"]
+keywords = ["conformance", "testing", "protocol", "test-suite", "compliance"]
 categories = ["development-tools::testing", "network-programming"]
 include = ["src/**", "schema/**", "context/**", "Cargo.toml", "readme.md", "license.md", "releases.md"]
 

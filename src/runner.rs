@@ -1,13 +1,13 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! The runner as a library, from which each wire suite builds its own binary, such as `base-http-websocket-conformance`, as Autobahn and h2spec are each one tool for their protocol.
+//! The runner as a library, from which each wire suite builds its own binary, as Autobahn and h2spec are each one tool for their protocol.
 //!
 //! A suite's binary is a [`Runner`] given the suite's cases:
 //!
 //! ```text
 //! fn main() -> std::process::ExitCode {
-//!     Runner::new(base_http_websocket_conformance::server_and_client_cases).main()
+//!     Runner::new(lines_conformance::server_and_client_cases).main()
 //! }
 //! ```
 //!

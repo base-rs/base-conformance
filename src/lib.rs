@@ -11,75 +11,75 @@
 //! - the implementation's [`Declaration`] of its optional features and expected verdicts, and strict grading against it;
 //! - [`expand_cases!`], the macro machinery that expands a suite's case list into named `#[test]` functions, whether written by hand or generated from a vendored corpus as [`CorpusFile`]s.
 //!
-//! The optional features add the rest: `network`, the test peer's wire driver, which runs a case against a server under test named by its URL, or gives a client under test a URL of its own, over sockets; `tls`, which carries the driver over rustls with the caller's configuration; `export`, which writes a suite's cases as JSON with a versioned schema; and `runner`, the runner as a library, from which each wire suite builds its own binary, with JSON Lines and JUnit reports, `list`, `export`, and the comparison with an upstream's report.
+//! The optional features add the rest: `network`, the test peer's wire driver, which runs a case against a server under test named by its URL, or gives a client under test a URL of its own, over sockets; `tls`, which carries the driver over rustls with the caller's configuration; `export`, which writes a suite's cases as JSON with a versioned schema; and `runner`, the runner as a library, from which each wire suite builds its own binary, with JSON Lines and JUnit reports, `list`, `export`, and the comparison with an upstream's report. `network`, `export` and `runner` are each a module of that name, to which `tls` adds TLS in `network`; `tls` includes `network`, and `runner` includes `network` and `export`.
 //!
 //! # Writing a suite
 //!
-//! A suite's [`Protocol`] gives the model its vocabulary: the frames the test peer sends, the observations it reads, the patterns that judge them, the handshake that opens a connection, and the optional features an implementation may declare. Here, a server echoes each line it is sent:
+//! A suite's [`Protocol`] gives the model its vocabulary: the frames the test peer sends, the observations it reads, the patterns that judge them, the handshake that opens a connection, and the optional features an implementation may declare. The [`guide`] defines `Lines`, a protocol whose server echoes each line it is sent. With it, a case is data, and a case list expands into the cases or, for an implementation's tests, into a `#[test]` per case:
 //!
 //! ```
-//! use base_conformance::*;
-//! use std::fmt;
-//! use std::time::Duration;
-//!
-//! #[derive(Debug)]
-//! pub enum Lines {}
-//!
-//! /// The optional features of the protocol, which an implementation declares when it supports them.
-//! #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-//! pub enum Feature {
-//!     Upper,
-//! }
-//!
-//! impl base_conformance::Feature for Feature {
-//!     const ALL: &'static [Self] = &[Self::Upper];
-//!
-//!     fn name(&self) -> &'static str {
-//!         "upper"
-//!     }
-//! }
-//!
-//! /// What a case expects to observe.
-//! #[derive(Debug)]
-//! pub enum Line {
-//!     Is(&'static str),
-//! }
-//!
-//! impl fmt::Display for Line {
-//!     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-//!         match self {
-//!             Self::Is(line) => write!(formatter, "the line {line:?}"),
-//!         }
-//!     }
-//! }
-//!
-//! impl Pattern<Lines> for Line {
-//!     type State = ();
-//!
-//!     fn observe(&self, _: &mut (), event: &Event<Lines>, _: &Captures) -> Progress {
-//!         match (self, event) {
-//!             (Self::Is(expected), Event::Observed(line)) if line == expected => Progress::Matched(None),
-//!             (_, Event::Observed(line)) => Progress::Mismatched(Reason::new(format!("{self}")).with_observed(format!("{line:?}"))),
-//!             (_, event) => Progress::Mismatched(Reason::new(format!("{self}")).with_observed(format!("{event:?}"))),
-//!         }
-//!     }
-//! }
-//!
-//! impl Protocol for Lines {
-//!     const NAME: &'static str = "lines";
-//!     const TIMEOUT: Duration = Duration::from_secs(1);
-//!     type Feature = Feature;
-//!     type Handshake = ();
-//!     type Frame = &'static str;
-//!     type Observation = String;
-//!     type Report = String;
-//!     type Pattern = Line;
-//!
-//!     fn handshake(_: &(), _: Role, _: &[Feature]) -> Vec<Step<Self>> {
-//!         vec![connect()]
-//!     }
-//! }
-//!
+//! # use base_conformance::*;
+//! # use std::fmt;
+//! # use std::time::Duration;
+//! #
+//! # #[derive(Debug)]
+//! # pub enum Lines {}
+//! #
+//! # /// The optional features of the protocol, which an implementation declares when it supports them.
+//! # #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+//! # pub enum Feature {
+//! #     Upper,
+//! # }
+//! #
+//! # impl base_conformance::Feature for Feature {
+//! #     const ALL: &'static [Self] = &[Self::Upper];
+//! #
+//! #     fn name(&self) -> &'static str {
+//! #         "upper"
+//! #     }
+//! # }
+//! #
+//! # /// What a case expects to observe.
+//! # #[derive(Debug)]
+//! # pub enum Line {
+//! #     Is(&'static str),
+//! # }
+//! #
+//! # impl fmt::Display for Line {
+//! #     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+//! #         match self {
+//! #             Self::Is(line) => write!(formatter, "the line {line:?}"),
+//! #         }
+//! #     }
+//! # }
+//! #
+//! # impl Pattern<Lines> for Line {
+//! #     type State = ();
+//! #
+//! #     fn observe(&self, _: &mut (), event: &Event<Lines>, _: &Captures) -> Progress {
+//! #         match (self, event) {
+//! #             (Self::Is(expected), Event::Observed(line)) if line == expected => Progress::Matched(None),
+//! #             (_, Event::Observed(line)) => Progress::Mismatched(Reason::new(format!("{self}")).with_observed(format!("{line:?}"))),
+//! #             (_, event) => Progress::Mismatched(Reason::new(format!("{self}")).with_observed(format!("{event:?}"))),
+//! #         }
+//! #     }
+//! # }
+//! #
+//! # impl Protocol for Lines {
+//! #     const NAME: &'static str = "lines";
+//! #     const TIMEOUT: Duration = Duration::from_secs(1);
+//! #     type Feature = Feature;
+//! #     type Handshake = ();
+//! #     type Frame = &'static str;
+//! #     type Observation = String;
+//! #     type Report = String;
+//! #     type Pattern = Line;
+//! #
+//! #     fn handshake(_: &(), _: Role, _: &[Feature]) -> Vec<Step<Self>> {
+//! #         vec![connect()]
+//! #     }
+//! # }
+//! #
 //! /// A case is data: its metadata, with the requirement it checks, and its steps.
 //! pub fn echoes_a_line() -> Case<Lines> {
 //!     Case::server("echoes_a_line")
@@ -87,7 +87,6 @@
 //!         .steps([open(()), send("hello"), expect(Line::Is("hello"))])
 //! }
 //!
-//! // A case list expands into the cases themselves, or, for an implementation's tests, into a `#[test]` per case.
 //! let cases: Vec<Case<Lines>> = expand_cases! { (list) protocol: Lines;
 //!     echoing {
 //!         echoes_a_line => echoes_a_line(),
@@ -96,9 +95,9 @@
 //! assert_eq!(cases[0].identifier(), "echoes_a_line");
 //! ```
 //!
-//! The guide, [Writing a Suite](https://github.com/base-rs/base-conformance/blob/main/context/writing-a-suite.md), goes on to case lists and test macros, grading, the wire driver, export, the runner and vendored corpora. Its self-tests define a small line-based echo protocol and a suite for it, in [`tests/echo`](https://github.com/base-rs/base-conformance/tree/main/tests/echo).
+//! The [`guide`], Writing a Suite, goes on to case lists and test macros, grading, the wire driver, export, the runner and vendored corpora. The crate's own self-tests, in `tests/echo` in [its repository](https://github.com/base-rs/base-conformance), define the same echo protocol and a suite for it.
 //!
-//! Suites live with their protocols, such as `base-http-websocket-conformance` in base-http; the [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md) describes the design.
+//! Suites live with their protocols, each in its implementation's workspace; the first, for WebSocket, is being written in base-http. The [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md) records the design and how it was decided.
 #![forbid(unsafe_code)]
 
 mod alternative;
@@ -210,6 +209,9 @@ pub use transmission::Transmission;
 pub use value::Value;
 pub use verdict::{Verdict, VerdictKind};
 
-#[cfg(doctest)]
+/// Writing a Suite, the guide to building a conformance suite on this crate.
+/// It is documentation only, and holds no items.
+#[cfg(any(doc, doctest))]
+#[doc = ""]
 #[doc = include_str!("../context/writing-a-suite.md")]
-struct WritingASuiteGuide;
+pub mod guide {}
