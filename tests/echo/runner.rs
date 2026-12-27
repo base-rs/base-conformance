@@ -5,7 +5,7 @@
 
 use crate::protocol::{Echo, Feature, Frame, Hello, Pattern};
 use crate::tcp::{self, Behaviour};
-use base_conformance::runner::{self as runner_library, ClientOutput, Runner, UpstreamVerdict};
+use base_conformance::runner::{self, ClientOutput, Runner, UpstreamVerdict};
 use base_conformance::*;
 use serde_json::Value as Json;
 use std::io::{self, Write};
@@ -502,12 +502,12 @@ fn refuses_arguments_it_does_not_accept() {
     assert_eq!(error(&[]), usage);
     assert_eq!(error(&["frobnicate"]), usage);
     assert_eq!(
-        format!("the command: expected {}", runner_library::usage(&[])),
+        format!("the command: expected {}", runner::usage(&[])),
         usage
     );
     // A suite gives its own commands after `run`.
     assert_eq!(
-        runner_library::usage(&["clients [--listen HOST:PORT]", "frobnicate"]),
+        runner::usage(&["clients [--listen HOST:PORT]", "frobnicate"]),
         "run, clients [--listen HOST:PORT], frobnicate, list, export, or compare UPSTREAM REPORT UPSTREAM_REPORT"
     );
     assert_eq!(
@@ -517,6 +517,15 @@ fn refuses_arguments_it_does_not_accept() {
     assert_eq!(
         error(&["run", "--server", "echo://127.0.0.1:1/", "--", "client"]),
         error(&["run"])
+    );
+    // A target refused is refused before its host is resolved.
+    assert_eq!(
+        error(&["run", "--server", "echo://nowhere.invalid/", "--", "client"]),
+        error(&["run"])
+    );
+    assert_eq!(
+        error(&["run", "--server", "echos://nowhere.invalid/", "--tls"]),
+        "`--tls` with `--server`: expected the server's URL alone, whose scheme says whether it speaks TLS"
     );
     assert_eq!(error(&["run", "--"]), error(&["run"]));
     assert_eq!(error(&["run", "--server"]), "`--server` needs a value");
