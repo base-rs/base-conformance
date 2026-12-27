@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use super::failure;
-use super::wire_exchange::{Accepted, Transport, accept, blocked};
+use super::wire_exchange::{Accepted, TURN, Transport, accept, blocked, unblocked};
 use crate::Reason;
 use crate::counted::Counted;
 use std::net::{Shutdown, TcpListener};
@@ -26,8 +26,6 @@ pub struct Connection {
     /// When each read arrived, from the connection's acceptance, and how many bytes it gave.
     pub(super) arrivals: Vec<(Duration, usize)>,
     pub(super) accepted: Instant,
-    /// The protocol's timeout, which the socket's writes wait no longer than outside a call that gives its own deadline.
-    timeout: Duration,
     /// Restarts the run's wait for its next connection when the connection ends.
     #[expect(dead_code, reason = "kept only to restart the run's wait when dropped")]
     restart: Restart,
@@ -106,7 +104,6 @@ impl Connection {
             read: Vec::new(),
             arrivals: Vec::new(),
             accepted,
-            timeout,
             restart,
         }))
     }
@@ -173,61 +170,48 @@ impl Connection {
         Ok(&self.read)
     }
 
-    /// Writes `bytes`, such as a reply the suite makes itself, waiting for the client under test to take them no later than `deadline`.
+    /// Writes `bytes`, such as a reply the suite makes itself, waiting for the client under test to take them no later than `deadline`. The socket is written without waiting on it, as the wire exchange writes, and when it takes nothing the connection waits a turn before trying again, so that the deadline holds over TLS too, whose records may each take writes of their own.
     ///
     /// # Errors
     ///
     /// When the client takes them too slowly, or writing fails.
     pub fn write_all(&mut self, bytes: &[u8], deadline: Instant) -> Result<(), Reason> {
         let mut written = 0;
-        let result = loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero());
-            let Some(remaining) = remaining else {
-                break Err(Reason::new(format!(
-                    "writing {} to the client under test",
-                    Counted(bytes.len(), "byte", "bytes")
-                ))
-                .with_expected("the client to take them by the deadline")
-                .with_observed(format!("{written} taken")));
-            };
-            let attempt = self
-                .stream
-                .tcp()
-                .set_write_timeout(Some(remaining))
-                .and_then(|()| {
-                    if written < bytes.len() {
-                        self.stream.write(&bytes[written..]).map(|size| {
-                            written += size;
-                            false
-                        })
-                    } else {
-                        self.stream.flush()
-                    }
-                });
-            match attempt {
-                Ok(true) => break Ok(()),
-                Ok(false) => {}
-                Err(error) if blocked(&error) => {}
-                Err(error) => {
-                    break Err(Reason::new(format!(
-                        "writing {} to the client under test",
-                        Counted(bytes.len(), "byte", "bytes")
-                    ))
-                    .with_observed(error));
-                }
-            }
+        let subject = || {
+            Reason::new(format!(
+                "writing {} to the client under test",
+                Counted(bytes.len(), "byte", "bytes")
+            ))
         };
-        // Writes outside this call wait no longer than the protocol's timeout again.
-        let _ = self.stream.tcp().set_write_timeout(Some(self.timeout));
-        result
+        loop {
+            if Instant::now() >= deadline {
+                return Err(subject()
+                    .with_expected("the client to take them by the deadline")
+                    .with_observed(format!("{written} taken")));
+            }
+            let attempt = unblocked(&mut *self.stream, |stream| {
+                if written < bytes.len() {
+                    stream.write(&bytes[written..]).map(|size| {
+                        written += size;
+                        false
+                    })
+                } else {
+                    stream.flush()
+                }
+            });
+            match attempt {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) if blocked(&error) => std::thread::sleep(TURN),
+                Err(error) => return Err(subject().with_observed(error)),
+            }
+        }
     }
 
-    /// Closes the connection, sending TLS's close_notify first over TLS, as far as the socket takes it within the protocol's timeout, and restarts the run's wait, as dropping the connection does.
+    /// Closes the connection, sending TLS's close_notify first over TLS, as far as the socket takes it at once, and restarts the run's wait, as dropping the connection does.
     pub fn close(mut self) {
         self.stream.close_notify();
-        let _ = self.stream.flush();
+        let _ = unblocked(&mut *self.stream, |stream| stream.flush());
         let _ = self.stream.tcp().shutdown(Shutdown::Both);
     }
 }

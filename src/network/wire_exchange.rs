@@ -37,7 +37,7 @@ const TLS: &str = "TLS, by a peer built with the `tls` feature";
 const ACCEPT_INTERVAL: Duration = Duration::from_millis(1);
 
 /// How long the peer waits, while writing, for the implementation to send something when the socket takes nothing more, before it tries the write again.
-const TURN: Duration = Duration::from_millis(1);
+pub(super) const TURN: Duration = Duration::from_millis(1);
 
 /// The exchange over a socket: the test peer's side of one connection, with the suite's codec and real time.
 ///
@@ -378,7 +378,7 @@ enum Arrival {
 }
 
 /// Runs `operation` on `stream` with its socket set not to wait, so that it takes or gives only what it can at once.
-fn unblocked<T>(
+pub(super) fn unblocked<T>(
     stream: &mut dyn Transport,
     operation: impl FnOnce(&mut dyn Transport) -> io::Result<T>,
 ) -> io::Result<T> {

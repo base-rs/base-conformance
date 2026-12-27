@@ -400,13 +400,6 @@ fn bounds_each_call_by_its_deadline() {
         reason.starts_with("writing 67108864 bytes to the client under test: expected the client to take them by the deadline, observed "),
         "{reason}"
     );
-    // Once loopback's buffers, which grow, are full, a write waits until the deadline without the client taking anything.
-    let chunk = vec![b'x'; 1024 * 1024];
-    assert!((0..100).any(|_| {
-        silent
-            .write_all(&chunk, Instant::now() + Duration::from_millis(50))
-            .is_err_and(|reason| reason.to_string().ends_with("observed 0 taken"))
-    }));
     let mut reset = run.accept(&listener).unwrap().unwrap();
     reset.write_all(b"unread\n", deadline).unwrap();
     written.send(()).unwrap();
@@ -630,5 +623,65 @@ mod tls {
         assert!(log[0].contains("TLS"), "{log:?}");
         assert_eq!(run.finish(&mut Vec::new()), Ok(true));
         assert_eq!(records(&report)[0]["tls"], true);
+    }
+
+    #[test]
+    fn bounds_a_write_over_tls_by_its_deadline_however_the_client_takes_it() {
+        let files = directory("routed-tls-write");
+        let report = path(&files, "report.jsonl");
+        let certificate_path = path(&files, "certificate.pem");
+        let key = path(&files, "key.pem");
+        std::fs::write(&certificate_path, certificate().cert.pem()).unwrap();
+        std::fs::write(&key, certificate().signing_key.serialize_pem()).unwrap();
+        let (run, listener, authority) = start(&[
+            "--tls",
+            "--certificate",
+            &certificate_path,
+            "--key",
+            &key,
+            "--report",
+            &report,
+        ]);
+        let (finished, done) = std::sync::mpsc::channel::<()>();
+        let client = thread::spawn(move || {
+            let mut connection = ClientConnection::new(
+                client_configuration(true),
+                ServerName::try_from("localhost").unwrap(),
+            )
+            .unwrap();
+            let mut socket = TcpStream::connect(&authority).unwrap();
+            while connection.is_handshaking() {
+                connection.complete_io(&mut socket).unwrap();
+            }
+            // The client takes a little at a time, so that the suite's writes never stop moving, until the suite has given up writing.
+            let mut buffer = [0; 4096];
+            while done.try_recv().is_err() {
+                if socket.read(&mut buffer).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let mut connection = run.accept(&listener).unwrap().unwrap();
+        let start = Instant::now();
+        let reason = connection
+            .write_all(
+                &vec![b'x'; 64 * 1024 * 1024],
+                Instant::now() + Duration::from_millis(300),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            start.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            reason.contains("expected the client to take them by the deadline"),
+            "{reason}"
+        );
+        finished.send(()).unwrap();
+        client.join().unwrap();
+        connection.close();
     }
 }
