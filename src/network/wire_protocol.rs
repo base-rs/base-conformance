@@ -19,6 +19,6 @@ pub trait WireProtocol: Protocol {
     /// A fresh codec for a connection from a client under test.
     fn client_codec() -> Self::Codec;
 
-    /// The URL a client under test is given for `case`, at the peer's `address`, such as `ws://127.0.0.1:9001/cases/utf8_text` or h2specd's `http://127.0.0.1:5000/`, with the TLS scheme when `tls` is set.
+    /// The URL a client under test is given for `case`, at the peer's `address`, such as `ws://127.0.0.1:40123/cases/utf8_text`, on the case's own port, or h2specd's `http://127.0.0.1:5000/`, with the TLS scheme when `tls` is set.
     fn client_url(address: SocketAddr, tls: bool, case: &Case<Self>) -> String;
 }
