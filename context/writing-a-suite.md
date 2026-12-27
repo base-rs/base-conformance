@@ -4,7 +4,7 @@ This guide explains how a conformance suite is built on `base-conformance`: its 
 
 ## Where a suite lives
 
-A suite is a crate of its own in the workspace of its protocol's implementation, named after the implementation with `-conformance`, such as `base-http-websocket-conformance` beside `base-http-websocket`. The implementation depends on it only as a development dependency, by path and version. The suite depends on `base-conformance`, on another suite only for its reference model, and on protocol-independent libraries, never on the implementation it tests. Its manifest names what it must not reach, and `cargo bake conformance:check`, from `bake-conformance`, enforces the rule:
+A suite is a crate of its own in the workspace of its protocol's implementation, named after the implementation with `-conformance`, such as `base-http-websocket-conformance` for a WebSocket suite beside `base-http-websocket`. The implementation depends on it only as a development dependency, by path and version. The suite depends on `base-conformance`, on another suite only for its reference model, and on protocol-independent libraries, never on the implementation it tests. Its manifest names what it must not reach, and `cargo bake conformance:check`, from `bake-conformance`, enforces the rule:
 
 ```toml
 [package.metadata.conformance]
@@ -87,6 +87,8 @@ pub fn echoes_a_line() -> Case<Lines> {
 
 assert_eq!(echoes_a_line().identifier(), "echoes_a_line");
 ```
+
+The suite's own `Feature` enum shadows the trait of that name that the glob import brings in, so its `impl` names the trait in full as `base_conformance::Feature`; naming the enum `Feature` keeps its test macro's path to a declared feature, below, as short as `$crate::Feature::Upper`.
 
 A case's identifier is unique among the suite's cases of its role, since a case is named by its role and identifier: a suite that runs an upstream case in both roles, as Autobahn's are, gives both copies upstream's name, and an implementation invokes each role's test macro in a module of its own. A case's origin names where it comes from, its specification by default, or an upstream suite or corpus with `Origin::upstream`, as a ported Autobahn case gives its identifier. A case the model cannot express is written as a function over the `Session`, with the reason, and is exported with its metadata only.
 

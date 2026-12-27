@@ -7,7 +7,13 @@ license = "MIT"
 description = "Shared case model, interpreter, wire driver and runner for conformance suites of protocol implementations"
 repository = "https://github.com/base-rs/base-conformance"
 readme = "readme.md"
+keywords = ["conformance", "testing", "protocol", "test-suite", "compliance"]
+categories = ["development-tools::testing", "network-programming"]
 include = ["src/**", "schema/**", "context/**", "Cargo.toml", "readme.md", "license.md", "releases.md"]
+
+[package.metadata.docs.rs]
+# The wire driver, the export and the runner are behind features, so the documentation shows them all.
+all-features = true
 
 [workspace]
 members = ["bake", "crates/bake"]
