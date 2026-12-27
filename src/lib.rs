@@ -97,7 +97,7 @@
 //!
 //! The [`guide`], Writing a Suite, goes on to case lists and test macros, grading, the wire driver, export, the runner and vendored corpora. The crate's own self-tests, in `tests/echo` in [its repository](https://github.com/base-rs/base-conformance), define a richer echo protocol, `Echo`, and a suite for it.
 //!
-//! Suites live with their protocols, each in its implementation's workspace; such as a WebSocket suite in base-http. The [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md) records the design and how it was decided.
+//! Suites live with their protocols, each in its implementation's workspace, as a WebSocket suite is in base-http. The [proposal](https://github.com/base-rs/base-conformance/blob/main/design/proposal.md) records the design and how it was decided.
 #![forbid(unsafe_code)]
 
 mod alternative;
