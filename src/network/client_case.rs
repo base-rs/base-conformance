@@ -115,7 +115,7 @@ impl<P: WireProtocol> ClientCase<P> {
         }
     }
 
-    /// Runs `run`, a client case, on `connection`, which the suite has accepted from the client under test with [`ClientRun::accept`](crate::runner::ClientRun::accept), on the calling thread. What has been read from the connection is decoded first, as if it had just arrived, so that the case's handshake step judges the request the suite read to choose the case; its transcript records those bytes at the times they arrived, counted from the connection's acceptance. The client under test gives no report, so a report step fails.
+    /// Runs `run`, a client case, on `connection`, which the suite has accepted from the client under test with [`ClientRun::accept`](crate::runner::ClientRun::accept), on the calling thread. What has been read from the connection is decoded first, as if it had just arrived, so that the case's handshake step judges the request the suite read to choose the case; its transcript records those bytes at the times they arrived, counted from the connection's acceptance. The client under test gives no report, so a report step fails. The run's wait for the next connection restarts as the case takes the connection over; [`ClientRun::run`](crate::runner::ClientRun::run) restarts it again as the case ends.
     ///
     /// # Errors
     ///

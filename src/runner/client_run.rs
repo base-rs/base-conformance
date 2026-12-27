@@ -155,7 +155,7 @@ impl<P: WireProtocol> ClientRun<P> {
     ///
     /// # Errors
     ///
-    /// When the case is not pending, or its record or transcript cannot be written, which ends the run: every later `run` and [`finish`](Self::finish) gives the same error.
+    /// When the case is not pending, or when its record or transcript cannot be written. A failed write ends the run: every later `run` and [`finish`](Self::finish) gives the same error.
     pub fn run(&mut self, identifier: &str, connection: Connection) -> Result<(), Reason> {
         let _restart = Restart(Some(self.clock.clone()));
         // A run that has failed runs no more.
@@ -188,7 +188,7 @@ impl<P: WireProtocol> ClientRun<P> {
     ///
     /// # Errors
     ///
-    /// When the report, the JUnit report or the output cannot be written.
+    /// When a write failed earlier in the run, or the report, the JUnit report or the output cannot be written.
     pub fn finish(mut self, output: &mut dyn Write) -> Result<bool, Reason> {
         let mut results = Vec::with_capacity(self.entries.len());
         for mut entry in self.entries {

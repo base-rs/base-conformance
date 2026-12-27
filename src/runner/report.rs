@@ -33,7 +33,7 @@ pub(super) struct CaseResult<F> {
     pub(super) transcript_path: Option<PathBuf>,
 }
 
-/// The report's file, to which each record is written as its case finishes, so that a run that stops partway keeps what it found. A write that fails is kept, and the report is written no more, so that the run stops and gives it, and any later check gives it again.
+/// The report's file, to which each record is written as its case finishes, so that a run that stops partway keeps what it found. A write that fails, or another failure that ends the run, is kept, and the report is written no more, so that the run stops and gives it, and any later check gives it again.
 pub(super) struct ReportFile {
     file: File,
     failure: Option<Reason>,
@@ -65,12 +65,12 @@ impl ReportFile {
         self.failure.get_or_insert(reason);
     }
 
-    /// Whether a write has failed.
+    /// Whether a write has failed, or the run has been stopped.
     pub(super) fn failed(&self) -> bool {
         self.failure.is_some()
     }
 
-    /// The write that failed, if one did.
+    /// The failure that stopped the report, if one did.
     pub(super) fn check(&self) -> Result<(), Reason> {
         self.failure.clone().map_or(Ok(()), Err)
     }
