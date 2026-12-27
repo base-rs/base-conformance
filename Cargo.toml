@@ -25,7 +25,6 @@ manifest = "bake/Cargo.toml"
 [workspace.metadata.bake.release]
 # The proposal and design notes are not changes to the published crates.
 notes-exclude = ["design"]
-reviewers = ["base-rs/maintainers"]
 
 [features]
 # The test peer's wire driver: `std::net` sockets on the peer's own thread, which read with timeouts and write without blocking, reading what the implementation sends whenever the socket takes no more.
