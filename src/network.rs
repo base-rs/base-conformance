@@ -7,6 +7,8 @@
 
 mod client_case;
 mod codec;
+#[cfg(feature = "runner")]
+mod connection;
 mod pieces;
 mod scheme;
 mod server_case;
@@ -24,7 +26,13 @@ mod wire_protocol;
 use crate::Reason;
 
 pub use client_case::ClientCase;
+#[cfg(feature = "runner")]
+pub(crate) use client_case::{CONNECT_TIME_LIMIT, outcome_on};
 pub use codec::Codec;
+#[cfg(feature = "runner")]
+pub use connection::Connection;
+#[cfg(feature = "runner")]
+pub(crate) use connection::{Clock, Restart};
 pub use scheme::Scheme;
 pub use server_case::ServerCase;
 pub use server_target::ServerTarget;

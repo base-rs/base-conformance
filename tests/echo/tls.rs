@@ -48,7 +48,7 @@ pub fn server_configuration() -> Arc<ServerConfig> {
 }
 
 /// A client configuration trusting the test certificate, or nothing.
-fn client_configuration(trusting: bool) -> Arc<ClientConfig> {
+pub fn client_configuration(trusting: bool) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     if trusting {
         roots.add(certificate().cert.der().clone()).unwrap();

@@ -30,14 +30,23 @@ impl<P: Protocol> CaseRun<P> {
 
     /// Runs the case through `exchange`.
     pub fn run(self, exchange: &mut dyn Exchange<P>) -> Completed<P> {
-        let (verdict, transcript) = interpret(&self.case, exchange, &self.features);
         Completed {
-            outcome: Outcome {
-                identifier: self.case.identifier().to_owned(),
-                verdict,
-                transcript,
-            },
+            outcome: outcome(&self.case, &self.features, exchange),
         }
+    }
+}
+
+/// The outcome of running `case` through `exchange`, for an implementation declaring `features`.
+pub(crate) fn outcome<P: Protocol>(
+    case: &Case<P>,
+    features: &[P::Feature],
+    exchange: &mut dyn Exchange<P>,
+) -> Outcome<P> {
+    let (verdict, transcript) = interpret(case, exchange, features);
+    Outcome {
+        identifier: case.identifier().to_owned(),
+        verdict,
+        transcript,
     }
 }
 

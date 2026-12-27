@@ -18,7 +18,7 @@ fn url(address: SocketAddr) -> String {
 }
 
 /// A client case for a feature the client does not declare, which the runner does not start the client for.
-fn pings_in_upper_case() -> Case<Echo> {
+pub fn pings_in_upper_case() -> Case<Echo> {
     Case::client("pings_in_upper_case")
         .reference(Section::new("Echo", "5"), Level::Must, "x")
         .feature(Feature::Upper)
@@ -103,7 +103,7 @@ fn runner() -> Runner<Echo> {
 }
 
 /// A fresh directory for one test's files.
-fn directory(name: &str) -> PathBuf {
+pub fn directory(name: &str) -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("runner")
         .join(name);
@@ -112,7 +112,7 @@ fn directory(name: &str) -> PathBuf {
     directory
 }
 
-fn path(directory: &std::path::Path, name: &str) -> String {
+pub fn path(directory: &std::path::Path, name: &str) -> String {
     directory.join(name).display().to_string()
 }
 
@@ -134,7 +134,7 @@ fn error(arguments: &[&str]) -> String {
 }
 
 /// The report's records, each checked against the report's schema.
-fn records(path: &str) -> Vec<Json> {
+pub fn records(path: &str) -> Vec<Json> {
     let mut compiler = boon::Compiler::new();
     let base = "https://raw.githubusercontent.com/base-rs/base-conformance/main/schema";
     for (name, schema) in [
@@ -180,7 +180,7 @@ fn the_schema_refuses_a_record_of_another_form() {
     );
 }
 
-fn record<'a>(records: &'a [Json], case: &str) -> &'a Json {
+pub fn record<'a>(records: &'a [Json], case: &str) -> &'a Json {
     records
         .iter()
         .find(|record| record["identifier"] == case)
@@ -215,7 +215,7 @@ fn runs_a_server_and_writes_the_report() {
     assert_eq!(records.len(), 8);
     let header = &records[0];
     assert_eq!(header["record"], "run");
-    assert_eq!(header["version"], 2);
+    assert_eq!(header["version"], 3);
     assert_eq!(
         header["target"],
         serde_json::json!({"role": "server", "url": address, "addresses": [address.trim_start_matches("echo://").trim_end_matches('/')]})
@@ -1030,7 +1030,7 @@ fn compares_with_upstream_by_origin() {
         ]),
         "upstream's report: observed 4.1"
     );
-    let header = r#"{"record": "run", "version": 2, "suite": "echo", "target": {"role": "server", "url": "echo://x/", "addresses": ["127.0.0.1:7"]}, "partial": false}"#;
+    let header = r#"{"record": "run", "version": 3, "suite": "echo", "target": {"role": "server", "url": "echo://x/", "addresses": ["127.0.0.1:7"]}, "partial": false}"#;
     let garbled = upstream("garbled.jsonl", &format!("{header}\n{{\n"));
     assert!(
         error(&["compare", "Echo suite", &garbled, &missing])
@@ -1067,7 +1067,7 @@ fn compares_with_upstream_by_origin() {
         error(&["compare", "Echo suite", &unknown, &missing]),
         "report line 2: expected a verdict, observed great"
     );
-    let expected = "the report's header: expected a `run` record of the suite `echo`, version 2, against a server or a client";
+    let expected = "the report's header: expected a `run` record of the suite `echo`, version 3, against a server or a client";
     assert_eq!(
         error(&[
             "compare",
@@ -1081,11 +1081,11 @@ fn compares_with_upstream_by_origin() {
         ("headless.jsonl", r#"{"record": "case"}"#),
         (
             "targetless.jsonl",
-            r#"{"record": "run", "version": 2, "suite": "echo"}"#,
+            r#"{"record": "run", "version": 3, "suite": "echo"}"#,
         ),
         (
             "other.jsonl",
-            r#"{"record": "run", "version": 2, "suite": "Other", "target": {"role": "client"}}"#,
+            r#"{"record": "run", "version": 3, "suite": "Other", "target": {"role": "client"}}"#,
         ),
         (
             "earlier.jsonl",

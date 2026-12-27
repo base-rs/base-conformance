@@ -14,7 +14,7 @@
       "additionalProperties": false,
       "properties": {
         "record": { "const": "run" },
-        "version": { "const": 2 },
+        "version": { "const": 3 },
         "suite": { "type": "string", "description": "The suite's name, such as `websocket`." },
         "target": {
           "oneOf": [
@@ -35,6 +35,16 @@
               "properties": {
                 "role": { "const": "client" },
                 "command": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The command started once per case, with the case's URL appended." }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["role", "url", "routing"],
+              "additionalProperties": false,
+              "properties": {
+                "role": { "const": "client" },
+                "url": { "type": "string", "description": "The URL of the suite's listener, to which the client under test connects for each case: a scheme of the protocol's, which says whether it speaks TLS, and the listener's authority, to which the suite adds its routes' paths, such as `ws://localhost:9001`." },
+                "routing": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "How the suite routes the client under test to its cases, such as `native` or `autobahn`, as the suite names it." }
               }
             }
           ]

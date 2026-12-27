@@ -3,15 +3,17 @@
 
 //! The runner's records: the JSON Lines report, its summary, and JUnit XML.
 
-use super::configuration::{Configuration, Target};
+use super::configuration::{Configuration, Routed, Target};
 use crate::counted::Counted;
 use crate::export::node::{self, Node};
 use crate::{ExpectedVerdict, Feature, Metadata, Reason, Verdict, VerdictKind};
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The version of the report's records, which changes whenever their form does.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 
 /// The JSON Schema of the report's records, `schema/report.json`, which refers to the export's schema, [`export::SCHEMA`](crate::export::SCHEMA), for what the two share.
 pub const SCHEMA: &str = include_str!("../../schema/report.json");
@@ -29,6 +31,44 @@ pub(super) struct CaseResult<F> {
     /// The case's transcript, kept for the JUnit report when its verdict was unexpected.
     pub(super) transcript: Option<String>,
     pub(super) transcript_path: Option<PathBuf>,
+}
+
+/// The report's file, to which each record is written as its case finishes, so that a run that stops partway keeps what it found. A write that fails is kept, and the report is written no more, so that the run stops and gives it.
+pub(super) struct ReportFile {
+    file: File,
+    failure: Option<Reason>,
+}
+
+impl ReportFile {
+    pub(super) fn create(path: &Path) -> Result<Self, Reason> {
+        File::create(path)
+            .map(|file| Self {
+                file,
+                failure: None,
+            })
+            .map_err(|error| Reason::new("writing the report").with_observed(error))
+    }
+
+    /// Writes `record`, unless a write has failed.
+    pub(super) fn write(&mut self, record: &str) {
+        if self.failure.is_none() {
+            self.failure = self
+                .file
+                .write_all(record.as_bytes())
+                .map_err(|error| Reason::new("writing the report").with_observed(error))
+                .err();
+        }
+    }
+
+    /// Whether a write has failed.
+    pub(super) fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    /// The write that failed, if one did.
+    pub(super) fn check(&mut self) -> Result<(), Reason> {
+        self.failure.take().map_or(Ok(()), Err)
+    }
 }
 
 fn line(node: &Node<'_, ()>) -> String {
@@ -53,7 +93,18 @@ pub(super) fn header(suite: &str, configuration: &Configuration, features: &[&st
                 ),
             ),
         ]),
-        Target::Client(command) => Node::Map(vec![
+        Target::Client {
+            routed: Some(Routed { url, routing }),
+            ..
+        } => Node::Map(vec![
+            ("role", Node::text("client")),
+            ("url", Node::text(url)),
+            ("routing", Node::text(routing)),
+        ]),
+        Target::Client {
+            command,
+            routed: None,
+        } => Node::Map(vec![
             ("role", Node::text("client")),
             (
                 "command",
@@ -158,7 +209,11 @@ pub(super) fn summary<F>(
         .collect();
     let against = match target {
         Target::Server { url, .. } => format!("the server at {url}"),
-        Target::Client(_) => "a client".to_owned(),
+        Target::Client {
+            routed: Some(Routed { url, .. }),
+            ..
+        } => format!("a client connecting to {url}"),
+        Target::Client { routed: None, .. } => "a client".to_owned(),
     };
     let mut summary = format!(
         "{suite}: {} against {against}\n{}\n{} unexpected\n",
@@ -201,7 +256,7 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-/// The results of a run against `target` as JUnit XML, as h2spec writes it: an unexpected verdict is a failure, with its reason and transcript, and a case that did not run is skipped. A server's URL is the test suite's `url` property.
+/// The results of a run against `target` as JUnit XML, as h2spec writes it: an unexpected verdict is a failure, with its reason and transcript, and otherwise a case that did not run is skipped. A server's URL, or that of the suite's listener for a client it routes, is the test suite's `url` property.
 pub(super) fn junit<F>(suite: &str, target: &Target, results: &[CaseResult<F>]) -> String {
     let failure_count = results
         .iter()
@@ -209,17 +264,21 @@ pub(super) fn junit<F>(suite: &str, target: &Target, results: &[CaseResult<F>]) 
         .count();
     let skipped_count = results
         .iter()
-        .filter(|result| result.duration.is_none())
+        .filter(|result| result.unexpected.is_none() && result.duration.is_none())
         .count();
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"{}\" tests=\"{}\" failures=\"{failure_count}\" skipped=\"{skipped_count}\">\n",
         escape(suite),
         results.len()
     );
-    if let Target::Server { url, .. } = target {
+    let url = match target {
+        Target::Server { url, .. } => Some(url.to_string()),
+        Target::Client { .. } => target.routed().map(|routed| routed.url.clone()),
+    };
+    if let Some(url) = url {
         xml.push_str(&format!(
             "    <properties>\n      <property name=\"url\" value=\"{}\"/>\n    </properties>\n",
-            escape(&url.to_string())
+            escape(&url)
         ));
     }
     for result in results {

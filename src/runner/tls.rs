@@ -40,7 +40,7 @@ impl Tls {
         // An option of TLS given to a target without it, such as a server's URL whose scheme has no TLS, or given for the other role, is a mistake.
         let role = match configuration.target {
             Target::Server { .. } => Role::Server,
-            Target::Client(_) => Role::Client,
+            Target::Client { .. } => Role::Client,
         };
         let options = [
             (
@@ -120,7 +120,7 @@ impl Tls {
                     server: None,
                 })
             }
-            Target::Client(_) => {
+            Target::Client { .. } => {
                 let (Some(certificate), Some(key)) =
                     (&configuration.certificate, &configuration.key)
                 else {

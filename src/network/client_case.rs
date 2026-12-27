@@ -1,7 +1,11 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+#[cfg(feature = "runner")]
+use super::Connection;
 use super::{WireExchange, WireProtocol, failure};
+#[cfg(feature = "runner")]
+use crate::Outcome;
 use crate::{Case, CaseRun, Completed, Prepare, Protocol, Reason, Role};
 use std::net::{SocketAddr, TcpListener};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -15,7 +19,7 @@ use std::time::Duration;
 use super::TlsServer;
 
 /// How long the peer waits for the client under test to connect, unless [`ClientCase::connect_time_limit`] says otherwise: long enough for its process to start on a loaded machine, and beyond the protocol's timeout for one expectation as long as that is well under it, as upstream's two seconds are.
-const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// A client case, handed to the implementation's runner function, bound to a port of its own on loopback. The runner function runs the case with a closure that runs the real client against [`url`](Self::url) and returns what the client reports.
 ///
@@ -110,15 +114,45 @@ impl<P: WireProtocol> ClientCase<P> {
             (None, Ok(completed)) => completed,
         }
     }
+
+    /// Runs `run`, a client case, on `connection`, which the suite has accepted from the client under test with [`ClientRun::accept`](crate::runner::ClientRun::accept), on the calling thread. What has been read from the connection is decoded first, as if it had just arrived, so that the case's handshake step judges the request the suite read to choose the case; its transcript records those bytes at the times they arrived, counted from the connection's acceptance. The client under test gives no report, so a report step fails.
+    ///
+    /// # Errors
+    ///
+    /// When `run` is not a client case.
+    #[cfg(feature = "runner")]
+    pub fn on(run: CaseRun<P>, connection: Connection) -> Result<Completed<P>, Reason> {
+        client_role(run.case())?;
+        Ok(Completed {
+            outcome: outcome_on(run.case(), run.features(), connection),
+        })
+    }
+}
+
+/// The outcome of the client case `case`, for an implementation declaring `features`, run on `connection`, as [`ClientCase::on`] runs it.
+#[cfg(feature = "runner")]
+pub(crate) fn outcome_on<P: WireProtocol>(
+    case: &Case<P>,
+    features: &[P::Feature],
+    connection: Connection,
+) -> Outcome<P> {
+    crate::case_run::outcome(case, features, &mut WireExchange::taking(connection))
+}
+
+/// Refuses a case that is not a client case.
+fn client_role<P: Protocol>(case: &Case<P>) -> Result<(), Reason> {
+    if case.metadata().role == Role::Client {
+        Ok(())
+    } else {
+        Err(Reason::new("role")
+            .with_expected("a client case")
+            .with_observed("a server case"))
+    }
 }
 
 impl<P: WireProtocol> Prepare<P> for ClientCase<P> {
     fn prepare(run: CaseRun<P>) -> Result<Self, Reason> {
-        if run.case().metadata().role != Role::Client {
-            return Err(Reason::new("role")
-                .with_expected("a client case")
-                .with_observed("a server case"));
-        }
+        client_role(run.case())?;
         // The peer polls the listener, so that it stops waiting once the client has finished without connecting.
         TcpListener::bind(("127.0.0.1", 0))
             .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))

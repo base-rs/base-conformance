@@ -1,6 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+#[cfg(feature = "runner")]
+use super::Connection;
 use super::pieces::Pieces;
 use super::{Codec, ServerTarget, ServerUrl, WireProtocol, failure};
 use crate::counted::Counted;
@@ -52,8 +54,17 @@ pub(super) struct WireExchange<P: WireProtocol> {
     reports: Option<Receiver<P::Report>>,
 }
 
-/// How the exchange opens its connection, when the case connects.
+/// How the exchange comes by its connection, when the case connects.
 enum Connector {
+    /// Opens one.
+    Open(Opening),
+    /// Takes over one the suite accepted from the client under test, with what it read.
+    #[cfg(feature = "runner")]
+    Accepted(Box<Connection>),
+}
+
+/// How the exchange opens its connection.
+enum Opening {
     /// The server at `target`, named by its URL.
     Connect(Box<ServerTarget>),
     Accept {
@@ -97,7 +108,11 @@ impl<P: WireProtocol> WireExchange<P> {
             .unwrap_or_else(|| ServerUrl::of_address(target.address(), tls, P::SCHEMES));
         let codec = P::server_codec(&url);
         target.url = Some(url);
-        Self::new(Connector::Connect(Box::new(target)), codec, None)
+        Self::new(
+            Connector::Open(Opening::Connect(Box::new(target))),
+            codec,
+            None,
+        )
     }
 
     /// The peer's side of a connection it accepts from the client under test, giving up once the client has finished without connecting, or after `time_limit`, with the client's report from `reports`.
@@ -108,19 +123,53 @@ impl<P: WireProtocol> WireExchange<P> {
         time_limit: Duration,
         reports: Receiver<P::Report>,
     ) -> Self {
-        let connector = Connector::Accept {
+        let opening = Opening::Accept {
             listener,
             #[cfg(feature = "tls")]
             tls,
             client_finished,
             time_limit,
         };
-        Self::new(connector, P::client_codec(), Some(reports))
+        Self::new(Connector::Open(opening), P::client_codec(), Some(reports))
     }
 
-    fn open(connector: Connector) -> Result<Box<dyn Transport>, Reason> {
-        match connector {
-            Connector::Connect(target) => {
+    /// The peer's side of `connection`, which the suite accepted from the client under test, without a report from the client.
+    #[cfg(feature = "runner")]
+    pub(super) fn taking(connection: Connection) -> Self {
+        Self::new(
+            Connector::Accepted(Box::new(connection)),
+            P::client_codec(),
+            None,
+        )
+    }
+
+    /// Takes over `connection`, so that what was read from it is decoded first, and recorded at the times it arrived, counted from the connection's acceptance.
+    #[cfg(feature = "runner")]
+    fn take_over(&mut self, connection: Connection, transcript: &mut Transcript<P>) {
+        let Connection {
+            stream,
+            read,
+            arrivals,
+            accepted,
+            ..
+        } = connection;
+        let mut start = 0;
+        for (at, size) in arrivals {
+            transcript.push(
+                Some(at),
+                Record::Received(read[start..start + size].to_vec()),
+            );
+            start += size;
+        }
+        self.start = accepted;
+        self.buffer = read;
+        self.consumed = 0;
+        self.stream = Some(stream);
+    }
+
+    fn open(opening: Opening) -> Result<Box<dyn Transport>, Reason> {
+        match opening {
+            Opening::Connect(target) => {
                 let url = target
                     .url
                     .as_ref()
@@ -160,14 +209,29 @@ impl<P: WireProtocol> WireExchange<P> {
                 }
                 Ok(Box::new(stream))
             }
-            Connector::Accept {
+            Opening::Accept {
                 listener,
                 #[cfg(feature = "tls")]
                 tls,
                 client_finished,
                 time_limit,
             } => {
-                let stream = accept(&listener, &client_finished, time_limit, P::TIMEOUT)?;
+                let deadline = Instant::now().checked_add(time_limit);
+                let stream = accept(&listener, &client_finished, deadline, P::TIMEOUT).and_then(
+                    |accepted| match accepted {
+                        Accepted::Stream(stream) => Ok(stream),
+                        missed => {
+                            let observed = if matches!(missed, Accepted::Finished) {
+                                "the client finished without connecting".to_owned()
+                            } else {
+                                format!("no connection within {} ms", time_limit.as_millis())
+                            };
+                            Err(Reason::new("accepting")
+                                .with_expected("a connection from the client under test")
+                                .with_observed(observed))
+                        }
+                    },
+                )?;
                 #[cfg(feature = "tls")]
                 if let Some(tls) = tls {
                     return tls.accept(stream, P::TIMEOUT);
@@ -333,12 +397,26 @@ pub(super) fn blocked(error: &io::Error) -> bool {
 }
 
 impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
-    fn connect(&mut self, _transcript: &mut Transcript<P>) -> Result<(), Reason> {
-        let connector = self
+    fn connect(
+        &mut self,
+        #[cfg_attr(
+            not(feature = "runner"),
+            expect(
+                unused_variables,
+                reason = "only a connection taken over is recorded on connecting"
+            )
+        )]
+        transcript: &mut Transcript<P>,
+    ) -> Result<(), Reason> {
+        match self
             .connector
             .take()
-            .ok_or_else(|| Reason::new("the case is already connected"))?;
-        self.stream = Some(Self::open(connector)?);
+            .ok_or_else(|| Reason::new("the case is already connected"))?
+        {
+            Connector::Open(opening) => self.stream = Some(Self::open(opening)?),
+            #[cfg(feature = "runner")]
+            Connector::Accepted(connection) => self.take_over(*connection, transcript),
+        }
         Ok(())
     }
 
@@ -448,28 +526,33 @@ impl<P: WireProtocol> Exchange<P> for WireExchange<P> {
     }
 }
 
-/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or for `limit`, without end if it is too long for the clock to reach, and configures the accepted stream with the protocol's `timeout`.
-fn accept(
+/// What accepting the client under test came to.
+pub(super) enum Accepted {
+    /// A connection, configured with the protocol's timeout.
+    Stream(TcpStream),
+    /// None, as the client had finished without connecting.
+    Finished,
+    /// None by the deadline.
+    Late,
+}
+
+/// Accepts the client under test from the nonblocking `listener`, polling until the client has finished without connecting, or until `deadline`, without end if there is none, and configures the accepted stream with the protocol's `timeout`.
+pub(super) fn accept(
     listener: &TcpListener,
     client_finished: &AtomicBool,
-    limit: Duration,
+    deadline: Option<Instant>,
     timeout: Duration,
-) -> Result<TcpStream, Reason> {
-    let deadline = Instant::now().checked_add(limit);
+) -> Result<Accepted, Reason> {
     loop {
         // Read before accepting, so that a client which connected and then finished is still accepted.
         let finished = client_finished.load(Ordering::Acquire);
         match listener.accept() {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if finished || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    let observed = if finished {
-                        "the client finished without connecting".to_owned()
-                    } else {
-                        format!("no connection within {} ms", limit.as_millis())
-                    };
-                    return Err(Reason::new("accepting")
-                        .with_expected("a connection from the client under test")
-                        .with_observed(observed));
+                if finished {
+                    return Ok(Accepted::Finished);
+                }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Ok(Accepted::Late);
                 }
                 std::thread::sleep(ACCEPT_INTERVAL);
             }
@@ -480,6 +563,7 @@ fn accept(
                             .set_nonblocking(false)
                             .and_then(|()| configure(stream, timeout))
                     })
+                    .map(Accepted::Stream)
                     .map_err(failure("accepting"));
             }
         }
