@@ -28,7 +28,7 @@ pub struct Connection {
     /// When each read arrived, from the connection's acceptance, and how many bytes it gave.
     pub(super) arrivals: Vec<(Duration, usize)>,
     pub(super) accepted: Instant,
-    /// Restarts the run's wait for its next connection when the connection ends.
+    /// Restarts the run's wait for its next connection when the connection is closed or dropped, or when a case takes it over, after which [`ClientRun::run`](crate::runner::ClientRun::run) restarts the wait again as it returns.
     #[expect(dead_code, reason = "kept only to restart the run's wait when dropped")]
     restart: Restart,
 }
@@ -76,7 +76,7 @@ impl Drop for Restart {
 }
 
 impl Connection {
-    /// Accepts the next connection on `listener`, which it sets not to block, so that it can stop waiting at `deadline`, if any, completing TLS's handshake over it with `tls`: `None` when nothing connects in time. TLS's handshake, and each of the socket's reads outside a call that gives its own deadline, wait no longer than `timeout`, the protocol's. A connection restarts the run's wait with `restart` when it ends, and so at once when its TLS handshake fails; a listener that fails restarts nothing, and is tried again no sooner than accepting polls, so that a listener that keeps failing ends the wait at `deadline` as an idle one does.
+    /// Accepts the next connection on `listener`, which it sets not to block, so that it can stop waiting at `deadline`, if any, completing TLS's handshake over it with `tls`: `None` when nothing connects in time. TLS's handshake waits no longer than `timeout`, the protocol's. A connection restarts the run's wait with `restart` when it ends, and so at once when its TLS handshake fails; a listener that fails restarts nothing, and is tried again no sooner than accepting polls, so that a listener that keeps failing ends the wait at `deadline` as an idle one does.
     pub(crate) fn accept(
         listener: &TcpListener,
         #[cfg(feature = "tls")] tls: Option<&TlsServer>,

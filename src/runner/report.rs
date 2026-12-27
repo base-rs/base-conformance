@@ -60,6 +60,11 @@ impl ReportFile {
         }
     }
 
+    /// Stops the report for `reason`, a failure that ends the run, such as a transcript's, unless a write has already failed: nothing more is written, and every later check gives it.
+    pub(super) fn stop(&mut self, reason: Reason) {
+        self.failure.get_or_insert(reason);
+    }
+
     /// Whether a write has failed.
     pub(super) fn failed(&self) -> bool {
         self.failure.is_some()

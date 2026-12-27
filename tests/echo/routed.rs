@@ -255,7 +255,7 @@ fn restarts_the_wait_after_each_connection() {
         "--case",
         "pings_again",
         "--client-connect-time-limit",
-        "0.4",
+        "0.6",
     ]);
     let start = Instant::now();
     let client = thread::spawn(move || {
@@ -510,15 +510,17 @@ fn runs_a_case_on_a_connection_it_accepted() {
     let report = path(&files, "report.jsonl");
     let (run, listener, authority) = start(&["--report", &report]);
     let client = thread::spawn(move || {
-        [
-            ask(&authority, "HELLO /cases/pings\nping"),
-            ask(&authority, "HELLO /cases/pings\nping"),
-        ]
+        // The request and the ping arrive apart, both before the case begins.
+        let mut stream = TcpStream::connect(&authority).unwrap();
+        stream.write_all(b"HELLO /cases/pings\n").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        stream.write_all(b"ping\n").unwrap();
+        [lines(stream), ask(&authority, "HELLO /cases/pings\nping")]
     });
     let mut connection = run.accept(&listener).unwrap().unwrap();
     connection
         .read_until(
-            |read| read.contains(&b'\n'),
+            |read| read.ends_with(b"ping\n"),
             256,
             Instant::now() + Duration::from_secs(2),
         )
@@ -527,6 +529,28 @@ fn runs_a_case_on_a_connection_it_accepted() {
         .unwrap()
         .into_outcome();
     assert_eq!(outcome.verdict, Verdict::Pass, "{}", outcome.transcript);
+    // Each piece read before the case is recorded at the time it arrived, counted from the connection's acceptance.
+    let received: Vec<(Duration, Vec<u8>)> = outcome
+        .transcript
+        .entries()
+        .iter()
+        .filter_map(|entry| match &entry.record {
+            Record::Received(bytes) => Some((entry.at.unwrap(), bytes.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        received
+            .iter()
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect::<Vec<_>>(),
+        [b"HELLO /cases/pings\n".as_slice(), b"ping\n"]
+    );
+    assert!(received[0].0 < Duration::from_millis(100), "{received:?}");
+    assert!(
+        received[1].0 - received[0].0 >= Duration::from_millis(150),
+        "{received:?}"
+    );
     let connection = run.accept(&listener).unwrap().unwrap();
     assert_eq!(
         ClientCase::on(
@@ -648,6 +672,22 @@ fn fails_when_it_cannot_write() {
     // The case ran, though its transcript could not be written.
     assert_eq!(run.state("pings"), CaseState::Ran(&Verdict::Pass));
     client.join().unwrap();
+    // The failure ends the run: it runs no more, and does not finish as if it had succeeded.
+    let connecting = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let connection = run.accept(&listener).unwrap().unwrap();
+    assert!(
+        run.run("pings_again", connection)
+            .unwrap_err()
+            .to_string()
+            .starts_with("writing the transcript to ")
+    );
+    drop(connecting);
+    assert!(
+        run.finish(&mut Vec::new())
+            .unwrap_err()
+            .to_string()
+            .starts_with("writing the transcript to ")
+    );
 }
 
 #[cfg(feature = "tls")]

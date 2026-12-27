@@ -135,7 +135,7 @@ impl<P: WireProtocol> ClientRun<P> {
 
     /// Accepts the next connection from the client under test on `listener`, which it sets not to block, completing TLS's handshake when the run speaks TLS: `None` once `--client-connect-time-limit`, 10 s by default, has passed without one.
     ///
-    /// The wait is counted from the start of the run, or else from the end of the last connection accepted: when it is closed or dropped, whether the suite answered it itself or refused it, and when [`run`](Self::run) returns. So the wait runs out only when the client under test stops connecting, however long the run takes. Only `None` ends the wait: a connection that fails to arrive, such as one whose TLS handshake fails, gives its error and restarts the wait, so the suite logs it and accepts again.
+    /// The wait is counted from the start of the run, or else from the end of the last connection accepted: when it is closed or dropped, whether the suite answered it itself or refused it, and when [`run`](Self::run) returns. So the wait runs out only when the client under test stops connecting, however long the run takes. Only `None` ends the wait: a connection that fails to arrive, such as one whose TLS handshake fails, gives its error and restarts the wait, so the suite logs it and accepts again. A listener that fails gives its error too, but restarts nothing and is tried again no sooner than accepting polls, so that one that keeps failing ends the wait as an idle one does.
     ///
     /// # Errors
     ///
@@ -155,9 +155,11 @@ impl<P: WireProtocol> ClientRun<P> {
     ///
     /// # Errors
     ///
-    /// When the case is not pending, or its record or transcript cannot be written, which ends the run.
+    /// When the case is not pending, or its record or transcript cannot be written, which ends the run: every later `run` and [`finish`](Self::finish) gives the same error.
     pub fn run(&mut self, identifier: &str, connection: Connection) -> Result<(), Reason> {
         let _restart = Restart(Some(self.clock.clone()));
+        // A run that has failed runs no more.
+        self.report.check()?;
         let subject = || Reason::new(format!("running the client case `{identifier}`"));
         let entry = self
             .entries
@@ -170,12 +172,14 @@ impl<P: WireProtocol> ClientRun<P> {
                 .with_observed("it has run")
         })?;
         let features = self.declaration.features();
+        let report = &mut self.report;
         judge(
             &mut entry.result,
             &self.declaration,
             &self.configuration,
             || outcome_on(&case, features, connection),
-        )?;
+        )
+        .inspect_err(|reason| report.stop(reason.clone()))?;
         self.report.write(&report::record(P::NAME, &entry.result));
         self.report.check()
     }
