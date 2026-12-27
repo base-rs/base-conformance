@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "bake-conformance"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bake",
  "serde",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "base-conformance"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "boon",
  "rcgen",

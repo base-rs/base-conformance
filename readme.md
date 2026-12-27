@@ -26,6 +26,14 @@ See [Writing a Suite](context/writing-a-suite.md) for the protocol, cases, case 
 
 Install the [Bake launcher](https://github.com/base-rs/bake), then run `cargo bake test`. CI requires complete source-region coverage with all features and with none, `cargo bake test:coverage --all-targets true --all-features true` and `cargo bake test:coverage --all-targets true`, and builds the published crates with the declared minimum Rust version.
 
+## Releases
+
+<!-- bake-readme:releases:start -->
+
+See [releases.md](releases.md) for the full release history.
+
+<!-- bake-readme:releases:end -->
+
 ## Contributing
 
 Open an issue or pull request on [GitHub](https://github.com/base-rs/base-conformance).
