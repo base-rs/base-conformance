@@ -77,12 +77,12 @@ pub(super) const USAGE: &str = "run (--server URL [--server-name NAME] [--trust-
 #[cfg(not(feature = "tls"))]
 pub(super) const USAGE: &str = "run (--server URL | -- COMMAND...) [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-time-limit SECONDS] [--client-connect-time-limit SECONDS]";
 
-/// The usage of a run of clients the suite routes itself.
+/// The usage of a run of clients the suite routes itself, the options [`Runner::clients`](super::Runner::clients) takes: `run`'s but the target, `--client-time-limit` and the options of `--server`.
 #[cfg(feature = "tls")]
-pub(super) const ROUTED_USAGE: &str = "[--tls --certificate FILE --key FILE] [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-connect-time-limit SECONDS] [--alpn PROTOCOL]...";
-/// The usage of a run of clients the suite routes itself.
+pub const ROUTED_USAGE: &str = "[--tls --certificate FILE --key FILE] [--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-connect-time-limit SECONDS] [--alpn PROTOCOL]...";
+/// The usage of a run of clients the suite routes itself, the options [`Runner::clients`](super::Runner::clients) takes: `run`'s but the target and `--client-time-limit`.
 #[cfg(not(feature = "tls"))]
-pub(super) const ROUTED_USAGE: &str = "[--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-connect-time-limit SECONDS]";
+pub const ROUTED_USAGE: &str = "[--feature NAME]... [--expect FILE] [--report FILE] [--junit FILE] [--transcripts DIRECTORY] [--case NAME]... [--client-connect-time-limit SECONDS]";
 
 /// The options that may be given more than once, each time adding a value.
 const REPEATED: [&str; 3] = ["--feature", "--case", "--alpn"];
@@ -184,7 +184,7 @@ impl Configuration {
         };
         for (name, value) in options {
             match name.as_str() {
-                "--server" => server = Some(self::server(&value, schemes)?),
+                "--server" => server = Some(value),
                 "--feature" => configuration.features.push(value),
                 "--expect" => configuration.expectations = Some(value.into()),
                 "--report" => configuration.report = value.into(),
@@ -253,7 +253,8 @@ impl Configuration {
                     "the server's URL alone, whose scheme says whether it speaks TLS",
                 ));
             }
-            (None, Some(server), None) => server,
+            // The host is resolved only once nothing else refuses the target.
+            (None, Some(server), None) => self::server(&server, schemes)?,
             (None, None, Some(command)) if !command.is_empty() => Target::Client {
                 command,
                 routed: None,

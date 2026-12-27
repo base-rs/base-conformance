@@ -5,7 +5,7 @@
 
 use crate::protocol::{Echo, Feature, Frame, Hello, Pattern};
 use crate::tcp::{self, Behaviour};
-use base_conformance::runner::{ClientOutput, Runner, UpstreamVerdict};
+use base_conformance::runner::{self as runner_library, ClientOutput, Runner, UpstreamVerdict};
 use base_conformance::*;
 use serde_json::Value as Json;
 use std::io::{self, Write};
@@ -501,6 +501,15 @@ fn refuses_arguments_it_does_not_accept() {
         "the command: expected run, list, export, or compare UPSTREAM REPORT UPSTREAM_REPORT";
     assert_eq!(error(&[]), usage);
     assert_eq!(error(&["frobnicate"]), usage);
+    assert_eq!(
+        format!("the command: expected {}", runner_library::usage(&[])),
+        usage
+    );
+    // A suite gives its own commands after `run`.
+    assert_eq!(
+        runner_library::usage(&["clients [--listen HOST:PORT]", "frobnicate"]),
+        "run, clients [--listen HOST:PORT], frobnicate, list, export, or compare UPSTREAM REPORT UPSTREAM_REPORT"
+    );
     assert_eq!(
         error(&["run"]),
         "the target: expected either `--server URL`, a server under test, or `-- COMMAND...`, a client under test"

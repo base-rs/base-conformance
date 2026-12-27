@@ -6,7 +6,7 @@
 use crate::protocol::{Echo, Frame, Hello, Pattern};
 use crate::runner::{directory, path, pings_in_upper_case, record, records};
 use base_conformance::network::ClientCase;
-use base_conformance::runner::{CaseState, ClientRun, Runner};
+use base_conformance::runner::{CaseState, ClientRun, ROUTED_USAGE, Runner};
 use base_conformance::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -605,7 +605,17 @@ fn refuses_what_a_routed_run_cannot_do() {
         error(&["--client-time-limit", "1"], "native"),
         "`--client-time-limit`: expected a client the runner starts, with `-- COMMAND...`"
     );
-    assert!(error(&["stray"], "native").starts_with("unexpected argument `stray`: expected ["));
+    // The routed options are those a suite can give in its own usage.
+    assert_eq!(
+        error(&["stray"], "native"),
+        format!("unexpected argument `stray`: expected {ROUTED_USAGE}")
+    );
+    // The target is refused before its host is resolved.
+    assert_eq!(
+        error(&["--server", "echo://nowhere.invalid/"], "native"),
+        targetless
+    );
+    assert_eq!(error(&["--server", "nowhere"], "native"), targetless);
     assert!(
         error(&["--case", "echoes_a_line"], "native")
             .starts_with("`--case echoes_a_line`: expected a client case")

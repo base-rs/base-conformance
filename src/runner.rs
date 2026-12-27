@@ -52,6 +52,7 @@ use std::time::Instant;
 pub use case_state::CaseState;
 pub use client_output::ClientOutput;
 pub use client_run::ClientRun;
+pub use configuration::ROUTED_USAGE;
 pub use disagreement::Disagreement;
 pub use report::{SCHEMA, VERSION};
 pub use upstream_verdict::UpstreamVerdict;
@@ -63,8 +64,16 @@ use std::sync::Arc;
 #[cfg(feature = "tls")]
 use tls::Tls;
 
-/// The commands' usage.
-const USAGE: &str = "run, list, export, or compare UPSTREAM REPORT UPSTREAM_REPORT";
+/// The commands' usage, with a suite's own `commands` after `run`, such as the usage of a `clients` command that gives [`ROUTED_USAGE`] after its own options: `run, list, export, or compare UPSTREAM REPORT UPSTREAM_REPORT` without them, as [`Runner::execute`] refuses a command it does not know.
+pub fn usage(commands: &[&str]) -> String {
+    let mut usage = String::from("run, ");
+    for command in commands {
+        usage.push_str(command);
+        usage.push_str(", ");
+    }
+    usage.push_str("list, export, or compare UPSTREAM REPORT UPSTREAM_REPORT");
+    usage
+}
 
 /// A reader of upstream's report, from its contents.
 pub type UpstreamReader = fn(&str) -> Result<Vec<UpstreamVerdict>, Reason>;
@@ -150,7 +159,7 @@ where
             Some("list") => (listing::list(&(self.cases)()), true),
             Some("export") => (self.export(), true),
             Some("compare") => self.compare(&arguments.collect::<Vec<_>>())?,
-            _ => return Err(Reason::new("the command").with_expected(USAGE)),
+            _ => return Err(Reason::new("the command").with_expected(usage(&[]))),
         };
         output
             .write_all(text.as_bytes())
